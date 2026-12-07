@@ -130,6 +130,8 @@ function mapAmapPoi(p, originLat, originLng, category, strideCm, city) {
     tel: typeof p.tel === 'string' && p.tel.length > 2 ? p.tel : '',
     businessArea: typeof p.business_area === 'string' ? p.business_area : '',
     tags: rawTags.length ? rawTags : [category === 'food' ? '口碑美食' : '人气景点'],
+    rawType: typeof p.type === 'string' ? p.type : '',
+    rawTag: typeof p.tag === 'string' ? p.tag : '',
     signature:
       p.tag && typeof p.tag === 'string'
         ? p.tag.split(',').slice(0, 4).join('、')
@@ -142,6 +144,194 @@ function mapAmapPoi(p, originLat, originLng, category, strideCm, city) {
     estimatedWalkSteps: metersToSteps(walkMeters, strideCm),
     links: buildExternalLinks(p.name, city),
   };
+}
+
+/**
+ * Strict intent classification and exact keyword/synonym matching rules so searching:
+ * - "杭帮菜" returns ONLY Hangzhou/Zhejiang cuisine restaurants
+ * - "川菜" returns ONLY Sichuan/Chongqing cuisine restaurants
+ * - "博物馆" returns ONLY museums/exhibition halls
+ */
+const STRICT_KEYWORD_RULES = [
+  {
+    trigger: /(杭帮菜|杭州菜|浙菜)/,
+    category: 'food',
+    amapTypes: '050100|050105|050107|050108|050000',
+    matchRe: /(杭帮|杭州菜|浙菜|江浙|西湖|龙井|东坡|宋嫂|片儿川|知味观|楼外楼|外婆家|新白鹿|绿茶|杭儿风|老头儿油爆虾|江南|钱塘)/i,
+    excludeRe: /(川菜|湘菜|粤菜|东北菜|日料|日本料理|韩国|韩餐|西餐|披萨|汉堡|肯德基|麦当劳|星巴克|咖啡|奶茶|火锅|烧烤|烤肉)/i,
+  },
+  {
+    trigger: /(川菜|四川菜|重庆菜|渝菜|巴蜀)/,
+    category: 'food',
+    amapTypes: '050102|050117|050100|050000',
+    matchRe: /(川菜|四川|重庆|川味|川渝|巴蜀|江湖菜|蜀|蓉|渝|水煮鱼|毛血旺|辣子鸡|回锅肉|麻婆豆腐|酸菜鱼|烤鱼|冷锅串串|冒菜|川香|川府|川味观)/i,
+    excludeRe: /(杭帮|浙菜|粤菜|日料|日本料理|韩餐|西餐|披萨|汉堡|咖啡|奶茶|甜品|烘焙)/i,
+  },
+  {
+    trigger: /(湘菜|湖南菜)/,
+    category: 'food',
+    amapTypes: '050108|050100|050000',
+    matchRe: /(湘菜|湖南|湘味|长沙|剁椒|小炒肉|辣椒炒肉|湘|费大厨|炊烟|兰湘子)/i,
+    excludeRe: /(日料|西餐|披萨|汉堡|咖啡|奶茶|粤菜|杭帮)/i,
+  },
+  {
+    trigger: /(粤菜|广东菜|潮汕|顺德|茶餐厅|早茶)/,
+    category: 'food',
+    amapTypes: '050103|050100|050000',
+    matchRe: /(粤菜|广东|广式|潮汕|顺德|港式|茶餐厅|早茶|点心|烧腊|煲仔|肠粉|点都德|陶陶居|蔡澜|炳胜)/i,
+    excludeRe: /(川菜|湘菜|日料|韩餐|东北菜)/i,
+  },
+  {
+    trigger: /(本帮菜|上海菜)/,
+    category: 'food',
+    amapTypes: '050105|050100|050000',
+    matchRe: /(本帮|上海菜|沪菜|弄堂|老吉士|兰心|红烧肉|生煎|小笼|江浙)/i,
+    excludeRe: /(川菜|湘菜|日料|韩餐|西餐)/i,
+  },
+  {
+    trigger: /(火锅|串串|涮肉|寿喜锅)/,
+    category: 'food',
+    amapTypes: '050117|050100|050000',
+    matchRe: /(火锅|涮肉|串串|毛肚|牛油|清汤锅|牛肉火锅|羊蝎子|寿喜锅|海底捞|巴奴|楠火锅|朱光玉|珮姐|左庭右院)/i,
+    excludeRe: /(咖啡|奶茶|烘焙|博物馆|公园)/i,
+  },
+  {
+    trigger: /(咖啡|coffee|café|cafe)/i,
+    category: 'food',
+    amapTypes: '050500|050501|050502|050503|050504',
+    matchRe: /(咖啡|coffee|café|cafe|星巴克|瑞幸|manner|seesaw|m stand|arabica|手冲|烘豆|espresso)/i,
+    excludeRe: /(火锅|烧烤|川菜|湘菜|粤菜|博物馆)/i,
+  },
+  {
+    trigger: /(烧烤|烤肉|烤串)/,
+    category: 'food',
+    amapTypes: '050118|050119|050100|050000',
+    matchRe: /(烧烤|烤肉|烤串|撸串|烤鱼|炭火|烤羊|炙子|韩式烤肉)/i,
+    excludeRe: /(咖啡|奶茶|博物馆|公园)/i,
+  },
+  {
+    trigger: /(日料|日本料理|寿司|拉面|居酒屋)/,
+    category: 'food',
+    amapTypes: '050202|050200|050000',
+    matchRe: /(日料|日本|寿司|刺身|拉面|居酒屋|寿喜烧|烧鸟|omakase|鳗鱼|定食)/i,
+    excludeRe: /(川菜|湘菜|火锅|烧烤)/i,
+  },
+  {
+    trigger: /(博物馆|博物院)/,
+    category: 'attraction',
+    amapTypes: '140100|140101|140102|140200|140400|140600|110200',
+    matchRe: /(博物馆|博物院|纪念馆|陈列馆|遗址馆|科技馆|艺术馆|美术馆|展览馆)/i,
+    excludeRe: /(餐厅|饭店|火锅|咖啡|奶茶|酒店|宾馆|商场|超市)/i,
+  },
+  {
+    trigger: /(美术馆|艺术馆|展览馆|画廊)/,
+    category: 'attraction',
+    amapTypes: '140400|140200|140100',
+    matchRe: /(美术馆|艺术馆|艺术中心|展览馆|画廊|当代艺术)/i,
+    excludeRe: /(餐厅|饭店|火锅|酒店)/i,
+  },
+  {
+    trigger: /(公园|湿地|植物园|森林公园)/,
+    category: 'attraction',
+    amapTypes: '110101|110102|110103|110104|110105|110100',
+    matchRe: /(公园|湿地|植物园|园林|绿地|森林|湖|山)/i,
+    excludeRe: /(餐厅|饭店|火锅|咖啡|酒店)/i,
+  },
+  {
+    trigger: /(古镇|老街|古街|历史街区)/,
+    category: 'attraction',
+    amapTypes: '110200|110202|110203|110204|110100',
+    matchRe: /(古镇|老街|古街|历史街区|古村|水乡|巷|坊|胡同)/i,
+    excludeRe: /(酒店|宾馆|超市)/i,
+  },
+];
+
+const FOOD_INTENT_RE =
+  /(必吃|美食|菜|餐厅|饭店|酒楼|火锅|烧烤|烤肉|烤鸭|咖啡|奶茶|茶馆|甜品|烘焙|蛋糕|面馆|小吃|早茶|夜宵|海鲜|日料|韩餐|西餐|小吃|面|粉|饺|粥|串串|冒菜|私房菜|老字号|酒家)/i;
+const SPOT_INTENT_RE =
+  /(景点|景区|风景区|博物馆|博物院|美术馆|艺术馆|科技馆|纪念馆|公园|湿地|植物园|动物园|海洋馆|游乐园|乐园|古镇|古街|老街|寺|庙|塔|山|湖|江|海滩|城墙|遗址|故居|园林)/i;
+
+function analyzeKeywordIntent(keyword = '') {
+  const kw = String(keyword || '').trim();
+  if (!kw) return null;
+
+  for (const rule of STRICT_KEYWORD_RULES) {
+    if (rule.trigger.test(kw)) {
+      return {
+        keyword: kw,
+        category: rule.category,
+        amapTypes: rule.amapTypes,
+        matchRe: rule.matchRe,
+        excludeRe: rule.excludeRe,
+      };
+    }
+  }
+
+  const isFood = FOOD_INTENT_RE.test(kw);
+  const isSpot = SPOT_INTENT_RE.test(kw);
+  const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const tokens = kw
+    .split(/[\s,，、/]+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 1);
+  const tokenRe = new RegExp(
+    tokens.length > 0 ? tokens.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') : escaped,
+    'i'
+  );
+
+  if (isFood && !isSpot) {
+    return {
+      keyword: kw,
+      category: 'food',
+      amapTypes: '050000',
+      matchRe: kw === '必吃榜' ? /./ : tokenRe,
+      excludeRe: null,
+    };
+  }
+  if (isSpot && !isFood) {
+    return {
+      keyword: kw,
+      category: 'attraction',
+      amapTypes: '110100|110200|140100|140200|140400|140600',
+      matchRe: tokenRe,
+      excludeRe: null,
+    };
+  }
+
+  return {
+    keyword: kw,
+    category: 'both',
+    amapTypes: null,
+    matchRe: tokenRe,
+    excludeRe: null,
+  };
+}
+
+function filterPoisStrictlyByIntent(pois, intent) {
+  if (!intent || !Array.isArray(pois)) return pois;
+  const filtered = pois.filter((p) => {
+    if (intent.category !== 'both' && p.category !== intent.category) {
+      return false;
+    }
+    const haystack = [
+      p.name || '',
+      p.rawType || '',
+      p.rawTag || '',
+      ...(Array.isArray(p.tags) ? p.tags : []),
+      p.signature || '',
+      p.badge || '',
+    ].join(' ');
+
+    if (intent.excludeRe && intent.excludeRe.test(haystack) && !intent.matchRe.test(p.name || '')) {
+      return false;
+    }
+    if (intent.keyword === '必吃榜') {
+      return p.category === 'food';
+    }
+    return intent.matchRe.test(haystack);
+  });
+
+  return filtered;
 }
 
 async function fetchAmapAround(lat, lng, amapKey, types, keywords, radius, category, strideCm, city, page = 1) {
@@ -735,28 +925,77 @@ export async function fetchNearbyPois({
   const safePage = Math.max(1, Number(page) || 1);
   const safePageSize = Math.max(10, Math.min(25, Number(pageSize) || 15));
 
-  // 1. Primary: Real-time AMap paginated Place Search
+  // 1. Primary: Real-time AMap paginated Place Search (strictly intent-matched when keyword provided!)
+  const intent = analyzeKeywordIntent(keyword);
   if (amapKey) {
     try {
       const kw = (keyword || '').trim();
       let combined = [];
 
-      if (scope === 'city') {
+      if (kw && intent) {
+        const useText = scope === 'city';
+        const fetcher = (types, cat) =>
+          useText
+            ? fetchAmapText(effectiveCity, amapKey, types, kw, lat, lng, cat, strideCm, safePage)
+            : fetchAmapAround(lat, lng, amapKey, types, kw, radius, cat, strideCm, effectiveCity, safePage);
+
+        if (intent.category === 'food') {
+          combined = await fetcher(intent.amapTypes || '050000', 'food');
+        } else if (intent.category === 'attraction') {
+          combined = await fetcher(
+            intent.amapTypes || '110100|110200|140100|140200|140400|140600',
+            'attraction'
+          );
+        } else {
+          const [foods, spots] = await Promise.all([
+            fetcher('050000', 'food'),
+            fetcher('110100|110200|140100|140200|140400', 'attraction'),
+          ]);
+          combined = [...foods, ...spots];
+        }
+
+        combined = filterPoisStrictlyByIntent(combined, intent);
+
+        // If nearby strict search returned very few results, retry with AMap city text search for that exact keyword
+        if (!useText && combined.length < 3 && safePage === 1) {
+          let cityExtra = [];
+          if (intent.category === 'food') {
+            cityExtra = await fetchAmapText(
+              effectiveCity,
+              amapKey,
+              intent.amapTypes || '050000',
+              kw,
+              lat,
+              lng,
+              'food',
+              strideCm,
+              1
+            );
+          } else if (intent.category === 'attraction') {
+            cityExtra = await fetchAmapText(
+              effectiveCity,
+              amapKey,
+              intent.amapTypes || '110100|110200|140100|140200|140400|140600',
+              kw,
+              lat,
+              lng,
+              'attraction',
+              strideCm,
+              1
+            );
+          }
+          combined = [...combined, ...filterPoisStrictlyByIntent(cityExtra, intent)];
+        }
+      } else if (scope === 'city') {
         const [foods, spots] = await Promise.all([
-          fetchAmapText(effectiveCity, amapKey, '050000', kw || '必吃榜 老字号 美食', lat, lng, 'food', strideCm, safePage),
-          fetchAmapText(effectiveCity, amapKey, '110100|110200', kw || '风景名胜 热门景点 博物馆 公园 古镇', lat, lng, 'attraction', strideCm, safePage),
-        ]);
-        combined = [...foods, ...spots];
-      } else if (kw) {
-        const [foods, spots] = await Promise.all([
-          fetchAmapAround(lat, lng, amapKey, '050000', kw, radius, 'food', strideCm, effectiveCity, safePage),
-          fetchAmapAround(lat, lng, amapKey, '110100|110200', kw, radius, 'attraction', strideCm, effectiveCity, safePage),
+          fetchAmapText(effectiveCity, amapKey, '050000', '必吃榜 老字号 美食', lat, lng, 'food', strideCm, safePage),
+          fetchAmapText(effectiveCity, amapKey, '110100|110200|140100', '风景名胜 热门景点 博物馆 公园 古镇', lat, lng, 'attraction', strideCm, safePage),
         ]);
         combined = [...foods, ...spots];
       } else {
         const [foods, spots] = await Promise.all([
           fetchAmapAround(lat, lng, amapKey, '050000', '必吃|老字号|美食', radius, 'food', strideCm, effectiveCity, safePage),
-          fetchAmapAround(lat, lng, amapKey, '110100|110200', '风景名胜|公园|古镇|博物馆', radius, 'attraction', strideCm, effectiveCity, safePage),
+          fetchAmapAround(lat, lng, amapKey, '110100|110200|140100', '风景名胜|公园|古镇|博物馆', radius, 'attraction', strideCm, effectiveCity, safePage),
         ]);
         combined = [...foods, ...spots];
       }
@@ -766,7 +1005,7 @@ export async function fetchNearbyPois({
         source: 'amap',
         scope,
         page: safePage,
-        hasMore: ranked.length >= 10 && safePage < 6,
+        hasMore: ranked.length >= 8 && safePage < 6,
         location: { ...geo, city: effectiveCity },
         pois: ranked,
       };
@@ -775,7 +1014,7 @@ export async function fetchNearbyPois({
     }
   }
 
-  // 2. When AI Token is configured (and AMap Key not yet set): use AI real-world city discovery with endless 6-page scroll!
+  // 2. When AI Token is configured (and AMap Key not yet set): use AI real-world city discovery with strict intent filtering
   if (aiConfig?.apiKey) {
     const aiRes = await fetchAiCityPois({
       lat,
@@ -789,13 +1028,14 @@ export async function fetchNearbyPois({
       aiConfig,
     });
     if (aiRes && aiRes.pois.length > 0) {
+      const strictAiPois = intent ? filterPoisStrictlyByIntent(aiRes.pois, intent) : aiRes.pois;
       return {
         source: 'osm',
         scope,
         page: safePage,
         hasMore: aiRes.hasMore,
         location: { ...geo, city: effectiveCity },
-        pois: aiRes.pois,
+        pois: strictAiPois,
       };
     }
   }
@@ -803,13 +1043,14 @@ export async function fetchNearbyPois({
   // 3. Fallback: Real-time OpenStreetMap Nominatim paginated search
   try {
     const osmRes = await fetchOsmNearby(lat, lng, radius, keyword, strideCm, effectiveCity, scope, safePage, safePageSize);
+    const strictOsmPois = intent ? filterPoisStrictlyByIntent(osmRes.pois, intent) : osmRes.pois;
     return {
       source: 'osm',
       scope,
       page: safePage,
       hasMore: osmRes.hasMore,
       location: { ...geo, city: effectiveCity },
-      pois: osmRes.pois,
+      pois: strictOsmPois,
     };
   } catch (err) {
     console.warn('[OSM] Nominatim error:', err.message);

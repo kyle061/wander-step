@@ -435,9 +435,11 @@ export function PlannerScreen({
         </>
       ) : (
         <View style={styles.emptyBox}>
-          <Ionicons name="map-outline" size={36} color={theme.colors.inkMuted} />
+          <View style={styles.emptyIconCircle}>
+            <Ionicons name="map-outline" size={30} color={theme.colors.accent} />
+          </View>
           <Text style={styles.emptyTitle}>尚未生成路线</Text>
-          <Text style={styles.emptySub}>在上方挑选您喜欢的出行强度，点击按钮即可规划今日吃玩路线与步数预算。</Text>
+          <Text style={styles.emptySub}>挑选出行强度并一键生成，自动编排含地铁几号线、乘车与步行时长的顺路行程。</Text>
         </View>
       )}
     </ScrollView>
@@ -445,14 +447,14 @@ export function PlannerScreen({
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: theme.colors.bg },
-  scroll: { padding: 16, paddingBottom: 40, gap: 14 },
+  root: { flex: 1 },
+  scroll: { padding: 14, paddingBottom: 110, gap: 14 },
   card: {
-    backgroundColor: theme.colors.surface,
-    borderRadius: theme.radius.lg,
+    backgroundColor: 'rgba(255, 255, 255, 0.88)',
+    borderRadius: 20,
     padding: 16,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: 'rgba(255, 255, 255, 0.95)',
     gap: 12,
   },
   sectionTitle: { fontSize: 17, fontWeight: '800', color: theme.colors.ink },
@@ -707,13 +709,21 @@ const styles = StyleSheet.create({
   navLink: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   navLinkText: { fontSize: 12, fontWeight: '700', color: theme.colors.accent },
   emptyBox: {
-    backgroundColor: theme.colors.surface,
-    borderRadius: theme.radius.lg,
-    padding: 32,
+    backgroundColor: 'rgba(255, 255, 255, 0.84)',
+    borderRadius: 20,
+    padding: 28,
     alignItems: 'center',
-    gap: 8,
+    gap: 9,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: 'rgba(255, 255, 255, 0.95)',
+  },
+  emptyIconCircle: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: theme.colors.accentSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   emptyTitle: { fontSize: 15, fontWeight: '700', color: theme.colors.ink },
   emptySub: { fontSize: 12.5, color: theme.colors.inkMuted, textAlign: 'center', lineHeight: 18 },

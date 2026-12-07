@@ -67,14 +67,15 @@ import { useLocation } from './src/hooks/useLocation';
 import { usePedometer } from './src/hooks/usePedometer';
 import { ExploreScreen } from './src/screens/ExploreScreen';
 import { PlannerScreen } from './src/screens/PlannerScreen';
-import { StepsScreen } from './src/screens/StepsScreen';
-import { SettingsScreen } from './src/screens/SettingsScreen';
+import { ProfileScreen } from './src/screens/ProfileScreen';
 import { PoiDetailModal } from './src/components/PoiDetailModal';
 import { ActiveRouteBanner } from './src/components/ActiveRouteBanner';
 import { UpdateModal } from './src/components/UpdateModal';
+import { GlassSurface } from './src/components/GlassSurface';
+import { LinearGradient } from 'expo-linear-gradient';
 import { theme } from './src/theme';
 
-type TabKey = 'explore' | 'planner' | 'steps' | 'settings';
+type TabKey = 'explore' | 'planner' | 'profile';
 
 function MainApp() {
   const [activeTab, setActiveTab] = useState<TabKey>('explore');
@@ -762,16 +763,26 @@ function MainApp() {
     [detailPoi, visitedSpots, location.city]
   );
 
-  const tabs: { key: TabKey; label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
-    { key: 'explore', label: '搜索探索', icon: 'compass-outline' },
-    { key: 'planner', label: 'AI 规划', icon: 'map-outline' },
-    { key: 'steps', label: '步数统计', icon: 'footsteps-outline' },
-    { key: 'settings', label: '设置', icon: 'settings-outline' },
+  const tabs: {
+    key: TabKey;
+    label: string;
+    icon: keyof typeof Ionicons.glyphMap;
+    activeIcon: keyof typeof Ionicons.glyphMap;
+  }[] = [
+    { key: 'explore', label: '探索', icon: 'compass-outline', activeIcon: 'compass' },
+    { key: 'planner', label: '规划', icon: 'map-outline', activeIcon: 'map' },
+    { key: 'profile', label: '我的', icon: 'person-outline', activeIcon: 'person' },
   ];
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
-      <StatusBar style="dark" />
+    <LinearGradient
+      colors={['#FAF7F2', '#F4EFE6', '#F7F5F0']}
+      start={{ x: 0, y: 0 }}
+      end={{ x: 1, y: 1 }}
+      style={styles.bgGradient}
+    >
+      <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
+        <StatusBar style="dark" />
 
       {/* Active Screen */}
       <View style={styles.body}>
@@ -837,24 +848,18 @@ function MainApp() {
             onOpenDetail={setDetailPoi}
           />
         )}
-        {activeTab === 'steps' && (
-          <StepsScreen
+        {activeTab === 'profile' && (
+          <ProfileScreen
             currentSteps={currentSteps}
             strideCm={strideCm}
             plan={plan}
             completedStopIds={completedStopIds}
             visitedSpots={visitedSpots}
             dailyStepsHistory={dailyStepsHistory}
-            lastSyncedAt={lastSyncedAt}
-          />
-        )}
-        {activeTab === 'settings' && (
-          <SettingsScreen
             clientConfig={clientConfig}
             healthGranted={strideProfile.permissionStatus === 'granted'}
             calibratingHealth={calibratingStride}
             lastSyncedAt={lastSyncedAt}
-            visitedCount={visitedSpots.length}
             currentVersionLabel={`v${currentAppVersion.version} (Build ${currentAppVersion.buildCode})`}
             hasAvailableUpdate={Boolean(availableRelease)}
             checkingUpdate={checkingUpdate}
@@ -921,27 +926,33 @@ function MainApp() {
         }}
       />
 
-      {/* Bottom Tab Bar */}
-      <View style={styles.tabBar}>
-        {tabs.map((tab) => {
-          const active = activeTab === tab.key;
-          return (
-            <Pressable
-              key={tab.key}
-              style={styles.tabItem}
-              onPress={() => setActiveTab(tab.key)}
-            >
-              <Ionicons
-                name={tab.icon}
-                size={21}
-                color={active ? theme.colors.accent : theme.colors.inkMuted}
-              />
-              <Text style={[styles.tabLabel, active && styles.tabLabelActive]}>{tab.label}</Text>
-            </Pressable>
-          );
-        })}
+      {/* Floating Liquid Glass Bottom Tab Bar */}
+      <View style={styles.tabBarOuter}>
+        <GlassSurface style={styles.tabBarGlass} contentStyle={styles.tabBar} intensity={60}>
+          {tabs.map((tab) => {
+            const active = activeTab === tab.key;
+            return (
+              <Pressable
+                key={tab.key}
+                style={[styles.tabItem, active && styles.tabItemActive]}
+                onPress={() => setActiveTab(tab.key)}
+              >
+                <View style={styles.tabIconWrap}>
+                  <Ionicons
+                    name={active ? tab.activeIcon : tab.icon}
+                    size={21}
+                    color={active ? theme.colors.accent : theme.colors.inkMuted}
+                  />
+                  {tab.key === 'profile' && availableRelease ? <View style={styles.tabBadgeDot} /> : null}
+                </View>
+                <Text style={[styles.tabLabel, active && styles.tabLabelActive]}>{tab.label}</Text>
+              </Pressable>
+            );
+          })}
+        </GlassSurface>
       </View>
-    </SafeAreaView>
+      </SafeAreaView>
+    </LinearGradient>
   );
 }
 
@@ -954,17 +965,44 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: theme.colors.bg },
+  bgGradient: { flex: 1 },
+  safeArea: { flex: 1 },
   body: { flex: 1 },
+  tabBarOuter: {
+    paddingHorizontal: 14,
+    paddingBottom: 6,
+    paddingTop: 2,
+  },
+  tabBarGlass: {
+    borderRadius: 24,
+  },
   tabBar: {
     flexDirection: 'row',
-    backgroundColor: theme.colors.surface,
-    borderTopWidth: 1,
-    borderTopColor: theme.colors.border,
-    paddingTop: 8,
-    paddingBottom: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    gap: 6,
   },
-  tabItem: { flex: 1, alignItems: 'center', gap: 3 },
+  tabItem: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 5,
+    borderRadius: 18,
+    gap: 2,
+  },
+  tabItemActive: {
+    backgroundColor: 'rgba(200, 90, 50, 0.12)',
+  },
+  tabIconWrap: { position: 'relative' },
+  tabBadgeDot: {
+    position: 'absolute',
+    top: -1,
+    right: -4,
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: '#EF4444',
+  },
   tabLabel: { fontSize: 11, fontWeight: '600', color: theme.colors.inkMuted },
-  tabLabelActive: { color: theme.colors.accent, fontWeight: '700' },
+  tabLabelActive: { color: theme.colors.accent, fontWeight: '800' },
 });

@@ -13,6 +13,7 @@ import { ActiveRouteSession, PlanStop } from '../types';
 import { theme } from '../theme';
 import { haversineMeters } from '../services/cloudSyncService';
 import { openAmapNavigation } from './RouteMapCard';
+import { GlassSurface } from './GlassSurface';
 
 interface Props {
   session: ActiveRouteSession;
@@ -84,8 +85,9 @@ export function ActiveRouteBanner({
   if (!stops.length) return null;
 
   return (
-    <View style={styles.outerWrap} onLayout={handleLayout}>
-      <ScrollView
+    <GlassSurface tint="dark" intensity={55} style={styles.outerWrap}>
+      <View onLayout={handleLayout}>
+        <ScrollView
         ref={scrollRef}
         horizontal
         pagingEnabled
@@ -187,17 +189,16 @@ export function ActiveRouteBanner({
           ))}
         </View>
       ) : null}
-    </View>
+      </View>
+    </GlassSurface>
   );
 }
 
 const styles = StyleSheet.create({
   outerWrap: {
-    marginHorizontal: 12,
+    marginHorizontal: 14,
     marginBottom: 8,
-    backgroundColor: theme.colors.ink,
-    borderRadius: theme.radius.lg,
-    overflow: 'hidden',
+    borderRadius: 20,
   },
   slide: {
     paddingHorizontal: 13,

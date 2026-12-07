@@ -2,23 +2,32 @@ import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
+  LayoutAnimation,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
+  UIManager,
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import { LocationInfo, Poi, VisitedSpot } from '../types';
 import { GpsPermissionState } from '../hooks/useLocation';
 import { theme } from '../theme';
 import { openAmapNavigation } from '../components/RouteMapCard';
+import { GlassSurface } from '../components/GlassSurface';
 import {
   findVisitedSpotMatch,
   formatVisitDateShort,
   getVisitedSpotsInCity,
 } from '../services/cloudSyncService';
+
+if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
+  UIManager.setLayoutAnimationEnabledExperimental(true);
+}
 
 interface Props {
   location: LocationInfo;
@@ -53,7 +62,16 @@ interface Props {
 }
 
 const QUICK_DESTINATIONS = ['杭州', '成都', '重庆', '上海', '北京', '厦门'];
-const QUICK_SEARCHES = ['必吃榜', '火锅', '本地菜', '咖啡', '公园', '博物馆'];
+
+const QUICK_SEARCHES: { label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
+  { label: '必吃榜', icon: 'flame-outline' },
+  { label: '杭帮菜', icon: 'restaurant-outline' },
+  { label: '川菜', icon: 'bonfire-outline' },
+  { label: '火锅', icon: 'cafe-outline' },
+  { label: '博物馆', icon: 'business-outline' },
+  { label: '咖啡', icon: 'wine-outline' },
+  { label: '公园', icon: 'leaf-outline' },
+];
 
 export function ExploreScreen({
   location,
@@ -62,7 +80,6 @@ export function ExploreScreen({
   locating,
   locationError,
   pois,
-  poiSource,
   loadingPois,
   loadingMorePois,
   hasMorePois,
@@ -86,8 +103,14 @@ export function ExploreScreen({
   onOpenDetail,
   onGoToPlanner,
 }: Props) {
+  const [regionExpanded, setRegionExpanded] = useState<boolean>(false);
   const [filter, setFilter] = useState<'all' | 'food' | 'attraction'>('all');
   const [hideVisited, setHideVisited] = useState<boolean>(false);
+
+  const toggleRegionPanel = () => {
+    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    setRegionExpanded((v) => !v);
+  };
 
   const cityVisitedSpots = useMemo(
     () => getVisitedSpotsInCity(visitedSpots, location.city),
@@ -113,9 +136,207 @@ export function ExploreScreen({
 
   const foodCount = useMemo(() => pois.filter((p) => p.category === 'food').length, [pois]);
   const spotCount = useMemo(() => pois.filter((p) => p.category === 'attraction').length, [pois]);
+  const shortCity = (location.city || '当前位置').replace(/市$/, '');
 
   return (
     <View style={styles.root}>
+      {/* Compact AMap-style Liquid Glass Top Search & Collapsible Region Bar */}
+      <View style={styles.topStickyArea}>
+        <GlassSurface style={styles.topBarGlass} contentStyle={styles.topBarInner} intensity={50}>
+          {/* Tappable City / Region Pill */}
+          <Pressable style={styles.cityTrigger} onPress={toggleRegionPanel}>
+            <Ionicons name="location" size={15} color={theme.colors.accent} />
+            <Text style={styles.cityTriggerText} numberOfLines={1}>
+              {shortCity}
+            </Text>
+            <Ionicons
+              name={regionExpanded ? 'chevron-up' : 'chevron-down'}
+              size={14}
+              color={theme.colors.inkSecondary}
+            />
+          </Pressable>
+
+          <View style={styles.topBarDivider} />
+
+          {/* Inline Search Input */}
+          <Ionicons name="search-outline" size={16} color={theme.colors.inkMuted} />
+          <TextInput
+            style={styles.topSearchInput}
+            value={searchKeyword}
+            onChangeText={onChangeSearchKeyword}
+            onSubmitEditing={() => onSubmitSearch()}
+            returnKeyType="search"
+            placeholder="搜杭帮菜、川菜、博物馆..."
+            placeholderTextColor={theme.colors.inkMuted}
+          />
+          {searchKeyword ? (
+            <Pressable
+              onPress={() => {
+                onChangeSearchKeyword('');
+                onSubmitSearch('');
+              }}
+              hitSlop={8}
+            >
+              <Ionicons name="close-circle" size={17} color={theme.colors.inkMuted} />
+            </Pressable>
+          ) : null}
+          <Pressable style={styles.topSearchBtn} onPress={() => onSubmitSearch()}>
+            <Text style={styles.topSearchBtnText}>搜索</Text>
+          </Pressable>
+        </GlassSurface>
+
+        {/* Collapsible Region / Scope Drawer (Hidden by default, expands on click) */}
+        {regionExpanded ? (
+          <GlassSurface style={styles.regionDrawer} contentStyle={styles.regionDrawerInner} intensity={55}>
+            <View style={styles.regionHeader}>
+              <View style={styles.regionLocInfo}>
+                <Ionicons name="navigate-circle-outline" size={16} color={theme.colors.accent} />
+                <Text style={styles.regionTitle} numberOfLines={1}>
+                  {location.city} {location.district}
+                </Text>
+                <Text style={styles.regionScopeTag}>
+                  {searchScope === 'nearby' ? '附近 5km' : '全城'}
+                </Text>
+              </View>
+              <Pressable
+                style={styles.gpsMiniBtn}
+                onPress={() => {
+                  onLocateGps();
+                  toggleRegionPanel();
+                }}
+                disabled={locating}
+              >
+                {locating ? (
+                  <ActivityIndicator size="small" color={theme.colors.accent} />
+                ) : (
+                  <>
+                    <Ionicons name="locate" size={13} color={theme.colors.accent} />
+                    <Text style={styles.gpsMiniText}>当前定位</Text>
+                  </>
+                )}
+              </Pressable>
+            </View>
+
+            {/* Scope Toggle */}
+            <View style={styles.scopeRow}>
+              <Pressable
+                style={[styles.scopeBtn, searchScope === 'nearby' && styles.scopeBtnActive]}
+                onPress={() => {
+                  onChangeScope('nearby');
+                  toggleRegionPanel();
+                }}
+              >
+                <Ionicons
+                  name="radio-outline"
+                  size={14}
+                  color={searchScope === 'nearby' ? '#fff' : theme.colors.inkSecondary}
+                />
+                <Text style={[styles.scopeText, searchScope === 'nearby' && styles.scopeTextActive]}>
+                  附近探索 (5km)
+                </Text>
+              </Pressable>
+              <Pressable
+                style={[styles.scopeBtn, searchScope === 'city' && styles.scopeBtnActive]}
+                onPress={() => {
+                  onChangeScope('city');
+                  toggleRegionPanel();
+                }}
+              >
+                <Ionicons
+                  name="business-outline"
+                  size={14}
+                  color={searchScope === 'city' ? '#fff' : theme.colors.inkSecondary}
+                />
+                <Text style={[styles.scopeText, searchScope === 'city' && styles.scopeTextActive]}>
+                  看全城 ({shortCity})
+                </Text>
+              </Pressable>
+            </View>
+
+            {/* Switch City / Landmark */}
+            <View style={styles.destInputRow}>
+              <Ionicons name="paper-plane-outline" size={15} color={theme.colors.accent} />
+              <TextInput
+                style={styles.destInput}
+                value={destinationInput}
+                onChangeText={onChangeDestinationInput}
+                onSubmitEditing={() => {
+                  onSubmitDestination();
+                  toggleRegionPanel();
+                }}
+                returnKeyType="go"
+                placeholder="切换城市或地标（如：成都、西湖、重庆解放碑）"
+                placeholderTextColor={theme.colors.inkMuted}
+              />
+              <Pressable
+                style={styles.destGoBtn}
+                onPress={() => {
+                  onSubmitDestination();
+                  toggleRegionPanel();
+                }}
+                disabled={resolvingDestination}
+              >
+                {resolvingDestination ? (
+                  <ActivityIndicator size="small" color="#fff" />
+                ) : (
+                  <Text style={styles.destGoBtnText}>切换</Text>
+                )}
+              </Pressable>
+            </View>
+
+            {destinationError ? <Text style={styles.warnText}>{destinationError}</Text> : null}
+
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.quickRow}>
+              {QUICK_DESTINATIONS.map((cityName) => (
+                <Pressable
+                  key={cityName}
+                  style={styles.destChip}
+                  onPress={() => {
+                    onChangeDestinationInput(cityName);
+                    onSubmitDestination(cityName);
+                    toggleRegionPanel();
+                  }}
+                >
+                  <Ionicons name="location-outline" size={12} color={theme.colors.accent} />
+                  <Text style={styles.destChipText}>{cityName}</Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+          </GlassSurface>
+        ) : null}
+
+        {/* Quick Category / Keyword Chips */}
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.quickChipsBar}>
+          {QUICK_SEARCHES.map((item) => {
+            const active = searchKeyword === item.label;
+            return (
+              <Pressable
+                key={item.label}
+                style={[styles.quickChip, active && styles.quickChipActive]}
+                onPress={() => {
+                  if (active) {
+                    onChangeSearchKeyword('');
+                    onSubmitSearch('');
+                  } else {
+                    onChangeSearchKeyword(item.label);
+                    onSubmitSearch(item.label);
+                  }
+                }}
+              >
+                <Ionicons
+                  name={item.icon}
+                  size={13}
+                  color={active ? '#fff' : theme.colors.accent}
+                />
+                <Text style={[styles.quickChipText, active && styles.quickChipTextActive]}>
+                  {item.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      </View>
+
       <ScrollView
         contentContainerStyle={styles.scroll}
         showsVerticalScrollIndicator={false}
@@ -128,183 +349,39 @@ export function ExploreScreen({
           }
         }}
       >
-        {/* GPS & Live Search Card */}
-        <View style={styles.heroCard}>
-          <View style={styles.heroTop}>
-            <View style={styles.locRow}>
-              <Ionicons name="location" size={18} color={theme.colors.accent} />
-              <Text style={styles.cityText}>
-                {location.city} {location.district}
-              </Text>
-              <View style={[styles.sourceChip, poiSource === 'amap' ? styles.sourceAmap : styles.sourceOsm]}>
-                <Text style={[styles.sourceChipText, poiSource === 'amap' ? styles.sourceAmapText : styles.sourceOsmText]}>
-                  {poiSource === 'amap' ? '高德实时' : '在线实时检索'}
-                </Text>
-              </View>
-            </View>
-            <Pressable style={styles.gpsBtn} onPress={onLocateGps} disabled={locating}>
-              {locating ? (
-                <ActivityIndicator size="small" color={theme.colors.accent} />
-              ) : (
-                <>
-                  <Ionicons name="locate-outline" size={15} color={theme.colors.accent} />
-                  <Text style={styles.gpsBtnText}>刷新 GPS</Text>
-                </>
-              )}
-            </Pressable>
-          </View>
-
-          <Text style={styles.addrText} numberOfLines={1}>
-            {location.isSimulated ? `当前目的地：${location.address}` : '实时 GPS 已锁定'} · {location.lat.toFixed(4)}, {location.lng.toFixed(4)}
-          </Text>
-
-          {/* Scope Switcher: Nearby vs Whole City */}
-          <View style={styles.scopeRow}>
+        {/* GPS Permission Prompt Banner (only when needed) */}
+        {permissionStatus === 'denied' || permissionStatus === 'services_off' ? (
+          <View style={styles.permBanner}>
+            <Ionicons name="warning-outline" size={16} color={theme.colors.food} />
+            <Text style={styles.permText}>
+              {permissionStatus === 'services_off'
+                ? '定位服务已关闭，请开启系统定位'
+                : '授权 GPS 定位以发现身边美食与景点'}
+            </Text>
             <Pressable
-              style={[styles.scopeBtn, searchScope === 'nearby' && styles.scopeBtnActive]}
-              onPress={() => onChangeScope('nearby')}
+              style={styles.permBtn}
+              onPress={canAskAgain && permissionStatus === 'denied' ? onLocateGps : onOpenLocationSettings}
             >
-              <Ionicons
-                name="radio-outline"
-                size={14}
-                color={searchScope === 'nearby' ? '#fff' : theme.colors.inkSecondary}
-              />
-              <Text style={[styles.scopeText, searchScope === 'nearby' && styles.scopeTextActive]}>
-                附近探索 (5km)
-              </Text>
-            </Pressable>
-            <Pressable
-              style={[styles.scopeBtn, searchScope === 'city' && styles.scopeBtnActive]}
-              onPress={() => onChangeScope('city')}
-            >
-              <Ionicons
-                name="business-outline"
-                size={14}
-                color={searchScope === 'city' ? '#fff' : theme.colors.inkSecondary}
-              />
-              <Text style={[styles.scopeText, searchScope === 'city' && styles.scopeTextActive]}>
-                看全城 ({location.city})
+              <Text style={styles.permBtnText}>
+                {canAskAgain && permissionStatus === 'denied' ? '立即授权' : '去设置'}
               </Text>
             </Pressable>
           </View>
-
-          {/* Destination Input Bar */}
-          <View style={styles.searchBar}>
-            <Ionicons name="paper-plane-outline" size={16} color={theme.colors.accent} />
-            <TextInput
-              style={styles.searchInput}
-              value={destinationInput}
-              onChangeText={onChangeDestinationInput}
-              onSubmitEditing={() => onSubmitDestination()}
-              returnKeyType="go"
-              placeholder="输入目的地或城市（如：成都、西湖、重庆解放碑）"
-              placeholderTextColor={theme.colors.inkMuted}
-            />
-            <Pressable
-              style={[styles.searchBtn, { backgroundColor: theme.colors.accent }]}
-              onPress={() => onSubmitDestination()}
-              disabled={resolvingDestination}
-            >
-              {resolvingDestination ? (
-                <ActivityIndicator size="small" color="#fff" />
-              ) : (
-                <Text style={styles.searchBtnText}>切换区域</Text>
-              )}
-            </Pressable>
+        ) : locationError ? (
+          <View style={styles.permBanner}>
+            <Ionicons name="information-circle-outline" size={16} color={theme.colors.food} />
+            <Text style={styles.permText}>{locationError}</Text>
           </View>
-
-          {destinationError ? <Text style={styles.warnText}>{destinationError}</Text> : null}
-
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.quickRow}>
-            {QUICK_DESTINATIONS.map((cityName) => (
-              <Pressable
-                key={cityName}
-                style={styles.destChip}
-                onPress={() => {
-                  onChangeDestinationInput(cityName);
-                  onSubmitDestination(cityName);
-                }}
-              >
-                <Ionicons name="location-outline" size={12} color={theme.colors.accent} />
-                <Text style={styles.destChipText}>{cityName}</Text>
-              </Pressable>
-            ))}
-          </ScrollView>
-
-          {permissionStatus === 'denied' || permissionStatus === 'services_off' ? (
-            <View style={styles.permBanner}>
-              <Text style={styles.permText}>
-                {permissionStatus === 'services_off'
-                  ? '手机定位服务已关闭，请开启系统定位开关'
-                  : '需要授予 GPS 定位权限以搜索您身边的美食与景点'}
-              </Text>
-              <Pressable
-                style={styles.permBtn}
-                onPress={canAskAgain && permissionStatus === 'denied' ? onLocateGps : onOpenLocationSettings}
-              >
-                <Text style={styles.permBtnText}>
-                  {canAskAgain && permissionStatus === 'denied' ? '立即授权 GPS' : '去系统设置开启'}
-                </Text>
-              </Pressable>
-            </View>
-          ) : locationError ? (
-            <Text style={styles.warnText}>{locationError}</Text>
-          ) : null}
-
-          {/* Real-time Search Bar */}
-          <View style={styles.searchBar}>
-            <Ionicons name="search-outline" size={17} color={theme.colors.inkMuted} />
-            <TextInput
-              style={styles.searchInput}
-              value={searchKeyword}
-              onChangeText={onChangeSearchKeyword}
-              onSubmitEditing={() => onSubmitSearch()}
-              returnKeyType="search"
-              placeholder="实时搜索附近美食、必吃榜、景点、咖啡..."
-              placeholderTextColor={theme.colors.inkMuted}
-            />
-            {searchKeyword ? (
-              <Pressable
-                onPress={() => {
-                  onChangeSearchKeyword('');
-                  onSubmitSearch('');
-                }}
-              >
-                <Ionicons name="close-circle" size={17} color={theme.colors.inkMuted} />
-              </Pressable>
-            ) : null}
-            <Pressable style={styles.searchBtn} onPress={() => onSubmitSearch()}>
-              <Text style={styles.searchBtnText}>搜索</Text>
-            </Pressable>
-          </View>
-
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.quickRow}>
-            {QUICK_SEARCHES.map((kw) => {
-              const active = searchKeyword === kw;
-              return (
-                <Pressable
-                  key={kw}
-                  style={[styles.quickChip, active && styles.quickChipActive]}
-                  onPress={() => {
-                    onChangeSearchKeyword(kw);
-                    onSubmitSearch(kw);
-                  }}
-                >
-                  <Text style={[styles.quickChipText, active && styles.quickChipTextActive]}>{kw}</Text>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
-        </View>
+        ) : null}
 
         {/* City Visited Footprint Reminder */}
         {cityVisitedSpots.length > 0 ? (
-          <View style={styles.cityVisitedBanner}>
+          <GlassSurface style={styles.cityVisitedGlass} contentStyle={styles.cityVisitedBanner} intensity={40}>
             <View style={styles.cityVisitedLeft}>
               <View style={styles.cityVisitedTitleRow}>
                 <Ionicons name="checkmark-done-circle" size={16} color={theme.colors.spot} />
                 <Text style={styles.cityVisitedTitle}>
-                  你在 {location.city} 已去过 {cityVisitedSpots.length} 处地点
+                  你在 {shortCity} 已去过 {cityVisitedSpots.length} 处地点
                 </Text>
               </View>
               <Text style={styles.cityVisitedSub} numberOfLines={1}>
@@ -320,15 +397,15 @@ export function ExploreScreen({
                 {hideVisited ? '显示全部' : '仅看未去过'}
               </Text>
             </Pressable>
-          </View>
+          </GlassSurface>
         ) : null}
 
-        {/* Category Filter */}
+        {/* Category Filter Tabs */}
         <View style={styles.filterRow}>
           {[
-            { key: 'all', label: `全部 (${pois.length})` },
-            { key: 'food', label: `美食 (${foodCount})` },
-            { key: 'attraction', label: `景点 (${spotCount})` },
+            { key: 'all', label: `全部 ${pois.length}`, icon: 'grid-outline' as const },
+            { key: 'food', label: `美食 ${foodCount}`, icon: 'restaurant-outline' as const },
+            { key: 'attraction', label: `景点 ${spotCount}`, icon: 'compass-outline' as const },
           ].map((tab) => {
             const active = filter === tab.key;
             return (
@@ -337,77 +414,139 @@ export function ExploreScreen({
                 onPress={() => setFilter(tab.key as any)}
                 style={[styles.filterTab, active && styles.filterTabActive]}
               >
+                <Ionicons
+                  name={tab.icon}
+                  size={13}
+                  color={active ? '#fff' : theme.colors.inkSecondary}
+                />
                 <Text style={[styles.filterText, active && styles.filterTextActive]}>{tab.label}</Text>
               </Pressable>
             );
           })}
           <Pressable style={styles.refreshIcon} onPress={onRefreshPois}>
-            <Ionicons name="refresh-outline" size={18} color={theme.colors.inkSecondary} />
+            <Ionicons name="refresh-outline" size={17} color={theme.colors.inkSecondary} />
           </Pressable>
         </View>
 
-        {/* POI List with Real Cover Images */}
+        {/* POI List */}
         {loadingPois ? (
-          <View style={styles.loadingBox}>
+          <GlassSurface style={styles.stateGlass} contentStyle={styles.loadingBox}>
             <ActivityIndicator size="large" color={theme.colors.accent} />
-            <Text style={styles.loadingText}>正在根据当前 GPS 实时搜索周边商户与景点...</Text>
-          </View>
-        ) : filteredPois.length === 0 ? (
-          <View style={styles.emptyBox}>
-            <Ionicons name="search-outline" size={34} color={theme.colors.inkMuted} />
-            <Text style={styles.emptyTitle}>暂未搜到匹配结果</Text>
-            <Text style={styles.emptySub}>
-              换个关键词试试，或在管理后台配置「高德 Web 服务 Key」获取全国最全必吃榜与实拍图。
+            <Text style={styles.loadingTitle}>
+              {searchKeyword ? `正在精准检索「${searchKeyword}」...` : `正在探索 ${shortCity} 精选美食与景点...`}
             </Text>
-          </View>
+            <Text style={styles.loadingSub}>已自动过滤无关品类，仅展示高匹配结果</Text>
+          </GlassSurface>
+        ) : filteredPois.length === 0 ? (
+          <GlassSurface style={styles.stateGlass} contentStyle={styles.emptyBox}>
+            <View style={styles.emptyIconCircle}>
+              <Ionicons name="compass-outline" size={30} color={theme.colors.accent} />
+            </View>
+            <Text style={styles.emptyTitle}>
+              {searchKeyword ? `暂未找到精准匹配的「${searchKeyword}」` : '当前区域暂无匹配推荐'}
+            </Text>
+            <Text style={styles.emptySub}>
+              {searchScope === 'nearby'
+                ? '可切换到「看全城」扩大范围，或试试下方热门品类'
+                : '试试更换其他菜系、景点关键词或切换探索城市'}
+            </Text>
+            <View style={styles.emptyActionRow}>
+              {searchScope === 'nearby' ? (
+                <Pressable
+                  style={styles.emptyPrimaryBtn}
+                  onPress={() => onChangeScope('city')}
+                >
+                  <Ionicons name="business-outline" size={14} color="#fff" />
+                  <Text style={styles.emptyPrimaryBtnText}>切换看全城 ({shortCity})</Text>
+                </Pressable>
+              ) : null}
+              {searchKeyword ? (
+                <Pressable
+                  style={styles.emptyGhostBtn}
+                  onPress={() => {
+                    onChangeSearchKeyword('');
+                    onSubmitSearch('');
+                  }}
+                >
+                  <Ionicons name="refresh-outline" size={14} color={theme.colors.accent} />
+                  <Text style={styles.emptyGhostBtnText}>清除搜索</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          </GlassSurface>
         ) : (
           <View style={styles.list}>
             {filteredPois.map((poi) => {
               const isSelected = selectedPoiIds.includes(poi.id);
               const isFood = poi.category === 'food';
               const visited = visitedMatchMap.get(poi.id) || null;
+              const estWalkMin = Math.max(2, Math.round((poi.distanceMeters * 1.25) / 75));
+              const displayTags = (poi.tags || []).filter(Boolean).slice(0, 3);
+
               return (
                 <Pressable
                   key={poi.id}
                   onPress={() => onOpenDetail(poi)}
                   style={[styles.poiCard, isSelected && styles.poiCardSelected]}
                 >
-                  {/* Cover Image */}
-                  {poi.imageUrl ? (
-                    <View style={styles.coverWrap}>
+                  {/* Cover Image OR Curated Gradient Banner (never bare!) */}
+                  <View style={styles.coverWrap}>
+                    {poi.imageUrl ? (
                       <Image source={{ uri: poi.imageUrl }} style={styles.coverImg} resizeMode="cover" />
-                      <View style={[styles.catBadgeFloat, isFood ? styles.foodBadge : styles.spotBadge]}>
-                        <Ionicons
-                          name={isFood ? 'restaurant-outline' : 'compass-outline'}
-                          size={11}
-                          color="#fff"
-                        />
-                        <Text style={styles.catBadgeFloatText}>{poi.badge}</Text>
-                      </View>
-                      {visited ? (
-                        <View style={styles.visitedFloat}>
-                          <Ionicons name="checkmark-circle" size={12} color="#fff" />
-                          <Text style={styles.visitedFloatText}>
-                            已去过{visited.visitCount > 1 ? ` ${visited.visitCount}次` : ''}
-                          </Text>
+                    ) : (
+                      <LinearGradient
+                        colors={isFood ? ['#FEF3C7', '#FDE68A'] : ['#DCFCE7', '#BBF7D0']}
+                        start={{ x: 0, y: 0 }}
+                        end={{ x: 1, y: 1 }}
+                        style={styles.coverFallback}
+                      >
+                        <View style={styles.coverFallbackIcon}>
+                          <Ionicons
+                            name={isFood ? 'restaurant' : 'compass'}
+                            size={30}
+                            color={isFood ? '#B45309' : '#1E7A4C'}
+                          />
                         </View>
-                      ) : null}
-                      <View style={styles.detailHintFloat}>
-                        <Text style={styles.detailHintText}>查看详情 ›</Text>
-                      </View>
+                        <Text style={[styles.coverFallbackLabel, { color: isFood ? '#92400E' : '#166534' }]}>
+                          {isFood ? '精选口碑美食' : '城市精选景点'}
+                        </Text>
+                      </LinearGradient>
+                    )}
+
+                    <View style={[styles.catBadgeFloat, isFood ? styles.foodBadge : styles.spotBadge]}>
+                      <Ionicons
+                        name={isFood ? 'restaurant-outline' : 'compass-outline'}
+                        size={11}
+                        color="#fff"
+                      />
+                      <Text style={styles.catBadgeFloatText}>{poi.badge}</Text>
                     </View>
-                  ) : null}
+
+                    {visited ? (
+                      <View style={styles.visitedFloat}>
+                        <Ionicons name="checkmark-circle" size={12} color="#fff" />
+                        <Text style={styles.visitedFloatText}>
+                          已去过{visited.visitCount > 1 ? ` ${visited.visitCount}次` : ''}
+                        </Text>
+                      </View>
+                    ) : null}
+
+                    <View style={styles.detailHintFloat}>
+                      <Ionicons name="sparkles-outline" size={11} color="#fff" />
+                      <Text style={styles.detailHintText}>详情</Text>
+                    </View>
+                  </View>
 
                   <View style={styles.poiBody}>
                     <View style={styles.poiHeader}>
                       <Text style={styles.poiName} numberOfLines={1}>
                         {poi.name}
                       </Text>
-                      <View style={styles.ratingWrap}>
-                        <Ionicons name="star" size={13} color="#F59E0B" />
+                      <View style={styles.ratingPill}>
+                        <Ionicons name="star" size={12} color="#F59E0B" />
                         <Text style={styles.ratingText}>{poi.rating.toFixed(1)}</Text>
                         {poi.avgPrice > 0 ? (
-                          <Text style={styles.priceText}>· ¥{poi.avgPrice}</Text>
+                          <Text style={styles.priceText}> · ¥{poi.avgPrice}</Text>
                         ) : null}
                       </View>
                     </View>
@@ -422,13 +561,21 @@ export function ExploreScreen({
                       </View>
                     ) : null}
 
-                    <Text style={styles.poiSig} numberOfLines={2}>
-                      {poi.address}
-                    </Text>
+                    <View style={styles.addressRow}>
+                      <Ionicons name="location-outline" size={13} color={theme.colors.inkMuted} />
+                      <Text style={styles.poiSig} numberOfLines={1}>
+                        {poi.address || `${location.city}核心区`}
+                      </Text>
+                    </View>
 
                     <View style={styles.tagRow}>
-                      {poi.tags.slice(0, 3).map((t) => (
+                      {(displayTags.length > 0 ? displayTags : [isFood ? '口碑美食' : '人气景点']).map((t) => (
                         <View key={t} style={styles.tag}>
+                          <Ionicons
+                            name={isFood ? 'pricetag-outline' : 'flag-outline'}
+                            size={10}
+                            color={theme.colors.inkMuted}
+                          />
                           <Text style={styles.tagText}>{t}</Text>
                         </View>
                       ))}
@@ -436,12 +583,12 @@ export function ExploreScreen({
 
                     <View style={styles.poiFooter}>
                       <View style={styles.distInfo}>
-                        <Ionicons name="footsteps-outline" size={14} color={theme.colors.inkSecondary} />
+                        <Ionicons name="walk-outline" size={14} color={theme.colors.accent} />
                         <Text style={styles.distText}>
                           {poi.distanceMeters >= 1000
                             ? `${(poi.distanceMeters / 1000).toFixed(1)}km`
                             : `${poi.distanceMeters}m`}{' '}
-                          · 约 {poi.estimatedWalkSteps.toLocaleString()} 步
+                          · 约 {estWalkMin} 分钟
                         </Text>
                       </View>
 
@@ -468,7 +615,7 @@ export function ExploreScreen({
                             color={isSelected ? '#fff' : theme.colors.accent}
                           />
                           <Text style={[styles.selectBtnText, isSelected && styles.selectBtnTextActive]}>
-                            {isSelected ? '已加入' : '加入行程'}
+                            {isSelected ? '已选' : '加入'}
                           </Text>
                         </Pressable>
                       </View>
@@ -483,69 +630,126 @@ export function ExploreScreen({
               {loadingMorePois ? (
                 <View style={styles.loadMoreRow}>
                   <ActivityIndicator size="small" color={theme.colors.accent} />
-                  <Text style={styles.loadMoreText}>正在加载更多美食与景点...</Text>
+                  <Text style={styles.loadMoreText}>正在加载更多...</Text>
                 </View>
               ) : hasMorePois ? (
                 <Pressable style={styles.loadMoreBtn} onPress={onLoadMore}>
-                  <Text style={styles.loadMoreBtnText}>继续加载更多（当前已展示 {pois.length} 条）</Text>
+                  <Ionicons name="chevron-down-circle-outline" size={15} color={theme.colors.accent} />
+                  <Text style={styles.loadMoreBtnText}>加载更多（已展示 {pois.length} 条）</Text>
                 </Pressable>
               ) : (
-                <Text style={styles.loadMoreEnd}>已加载全部 {pois.length} 条结果</Text>
+                <Text style={styles.loadMoreEnd}>已展示全部 {pois.length} 条精准结果</Text>
               )}
             </View>
           </View>
         )}
       </ScrollView>
 
-      {/* Bottom Floating CTA */}
-      <View style={styles.floatingBar}>
-        <View>
-          <Text style={styles.floatingTitle}>
-            {selectedPoiIds.length > 0 ? `已选 ${selectedPoiIds.length} 处必去点位` : 'AI 智能规划附近吃玩路线'}
+      {/* Compact Liquid Glass Floating AI Planner Pill (Unobtrusive corner FAB, only expands badge when POIs selected) */}
+      <Pressable style={styles.fabTouch} onPress={onGoToPlanner}>
+        <GlassSurface tint="dark" intensity={55} style={styles.fabGlass} contentStyle={styles.fabInner}>
+          <Ionicons name="sparkles" size={15} color="#FDE68A" />
+          <Text style={styles.fabText}>
+            {selectedPoiIds.length > 0 ? `规划 (${selectedPoiIds.length})` : 'AI 规划'}
           </Text>
-          <Text style={styles.floatingSub}>支持高强度特种兵或轻松慢游模式</Text>
-        </View>
-        <Pressable style={styles.floatingBtn} onPress={onGoToPlanner}>
-          <Text style={styles.floatingBtnText}>去 AI 规划</Text>
-          <Ionicons name="arrow-forward" size={15} color="#fff" />
-        </Pressable>
-      </View>
+        </GlassSurface>
+      </Pressable>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: theme.colors.bg },
-  scroll: { padding: 16, paddingBottom: 100, gap: 14 },
-  heroCard: {
-    backgroundColor: theme.colors.surface,
-    borderRadius: theme.radius.lg,
-    padding: 15,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
+  root: { flex: 1 },
+  topStickyArea: {
+    paddingHorizontal: 14,
+    paddingTop: 8,
+    paddingBottom: 6,
+    gap: 8,
+  },
+  topBarGlass: {
+    borderRadius: 18,
+  },
+  topBarInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingLeft: 10,
+    paddingRight: 6,
+    paddingVertical: 6,
+    gap: 7,
+  },
+  cityTrigger: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    maxWidth: 96,
+    paddingHorizontal: 6,
+    paddingVertical: 5,
+    borderRadius: 10,
+    backgroundColor: 'rgba(200, 90, 50, 0.08)',
+  },
+  cityTriggerText: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: theme.colors.ink,
+    flexShrink: 1,
+  },
+  topBarDivider: {
+    width: 1,
+    height: 18,
+    backgroundColor: 'rgba(28, 25, 23, 0.12)',
+  },
+  topSearchInput: {
+    flex: 1,
+    fontSize: 13.5,
+    color: theme.colors.ink,
+    paddingVertical: 5,
+  },
+  topSearchBtn: {
+    backgroundColor: theme.colors.ink,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 12,
+  },
+  topSearchBtnText: { color: '#fff', fontSize: 12, fontWeight: '700' },
+  regionDrawer: {
+    borderRadius: 18,
+  },
+  regionDrawerInner: {
+    padding: 13,
     gap: 10,
   },
-  heroTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
-  locRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, flexWrap: 'wrap' },
-  cityText: { fontSize: 17, fontWeight: '800', color: theme.colors.ink },
-  sourceChip: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: theme.radius.pill },
-  sourceAmap: { backgroundColor: theme.colors.spotSoft },
-  sourceOsm: { backgroundColor: theme.colors.blueSoft },
-  sourceChipText: { fontSize: 10.5, fontWeight: '700' },
-  sourceAmapText: { color: theme.colors.spot },
-  sourceOsmText: { color: theme.colors.blue },
-  gpsBtn: {
+  regionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  regionLocInfo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flex: 1,
+  },
+  regionTitle: { fontSize: 14, fontWeight: '800', color: theme.colors.ink, flexShrink: 1 },
+  regionScopeTag: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: theme.colors.spot,
+    backgroundColor: theme.colors.spotSoft,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: theme.radius.pill,
+  },
+  gpsMiniBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
     backgroundColor: theme.colors.accentSoft,
-    paddingHorizontal: 11,
-    paddingVertical: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
     borderRadius: theme.radius.pill,
   },
-  gpsBtnText: { fontSize: 12, fontWeight: '700', color: theme.colors.accent },
-  addrText: { fontSize: 12, color: theme.colors.inkMuted },
-  warnText: { fontSize: 11.5, color: theme.colors.food },
+  gpsMiniText: { fontSize: 11.5, fontWeight: '700', color: theme.colors.accent },
   scopeRow: { flexDirection: 'row', gap: 8 },
   scopeBtn: {
     flex: 1,
@@ -554,14 +758,36 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 5,
     paddingVertical: 8,
-    borderRadius: theme.radius.sm,
-    backgroundColor: theme.colors.bg,
+    borderRadius: 11,
+    backgroundColor: 'rgba(247, 245, 240, 0.85)',
     borderWidth: 1,
     borderColor: theme.colors.border,
   },
   scopeBtnActive: { backgroundColor: theme.colors.ink, borderColor: theme.colors.ink },
   scopeText: { fontSize: 12, fontWeight: '700', color: theme.colors.inkSecondary },
   scopeTextActive: { color: '#fff' },
+  destInputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(247, 245, 240, 0.9)',
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: 12,
+    paddingLeft: 10,
+    paddingRight: 5,
+    paddingVertical: 4,
+  },
+  destInput: { flex: 1, fontSize: 13, color: theme.colors.ink, paddingVertical: 5 },
+  destGoBtn: {
+    backgroundColor: theme.colors.accent,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 9,
+  },
+  destGoBtnText: { color: '#fff', fontSize: 12, fontWeight: '700' },
+  warnText: { fontSize: 11.5, color: theme.colors.food },
+  quickRow: { gap: 7, paddingVertical: 2 },
   destChip: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -572,15 +798,30 @@ const styles = StyleSheet.create({
     backgroundColor: theme.colors.accentSoft,
   },
   destChipText: { fontSize: 11.5, fontWeight: '700', color: theme.colors.accent },
+  quickChipsBar: { gap: 7, paddingVertical: 2 },
+  quickChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: theme.radius.pill,
+    backgroundColor: 'rgba(255, 255, 255, 0.82)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.95)',
+  },
+  quickChipActive: { backgroundColor: theme.colors.accent, borderColor: theme.colors.accent },
+  quickChipText: { fontSize: 12, fontWeight: '700', color: theme.colors.inkSecondary },
+  quickChipTextActive: { color: '#fff' },
+  scroll: { paddingHorizontal: 14, paddingTop: 4, paddingBottom: 110, gap: 12 },
   permBanner: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
+    gap: 8,
     backgroundColor: theme.colors.foodSoft,
     paddingHorizontal: 12,
     paddingVertical: 9,
-    borderRadius: theme.radius.sm,
+    borderRadius: 12,
   },
   permText: { flex: 1, fontSize: 12, color: theme.colors.ink, lineHeight: 17 },
   permBtn: {
@@ -590,49 +831,15 @@ const styles = StyleSheet.create({
     borderRadius: theme.radius.pill,
   },
   permBtnText: { color: '#fff', fontSize: 11.5, fontWeight: '700' },
-  searchBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: theme.colors.bg,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    borderRadius: theme.radius.md,
-    paddingLeft: 12,
-    paddingRight: 5,
-    paddingVertical: 5,
-  },
-  searchInput: { flex: 1, fontSize: 13.5, color: theme.colors.ink, paddingVertical: 6 },
-  searchBtn: {
-    backgroundColor: theme.colors.ink,
-    paddingHorizontal: 13,
-    paddingVertical: 7,
-    borderRadius: theme.radius.sm,
-  },
-  searchBtnText: { color: '#fff', fontSize: 12.5, fontWeight: '700' },
-  quickRow: { gap: 8, paddingVertical: 2 },
-  quickChip: {
-    paddingHorizontal: 11,
-    paddingVertical: 5,
-    borderRadius: theme.radius.pill,
-    backgroundColor: theme.colors.bg,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-  },
-  quickChipActive: { backgroundColor: theme.colors.accent, borderColor: theme.colors.accent },
-  quickChipText: { fontSize: 12, fontWeight: '600', color: theme.colors.inkSecondary },
-  quickChipTextActive: { color: '#fff' },
+  cityVisitedGlass: { borderRadius: 16 },
   cityVisitedBanner: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
-    backgroundColor: theme.colors.spotSoft,
-    borderRadius: theme.radius.md,
     paddingHorizontal: 13,
     paddingVertical: 10,
-    borderWidth: 1,
-    borderColor: '#C6E7D5',
+    backgroundColor: 'rgba(230, 244, 236, 0.65)',
   },
   cityVisitedLeft: { flex: 1, gap: 2 },
   cityVisitedTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
@@ -646,87 +853,108 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#B4DFC8',
   },
-  hideVisitedBtnActive: {
-    backgroundColor: theme.colors.spot,
-    borderColor: theme.colors.spot,
-  },
+  hideVisitedBtnActive: { backgroundColor: theme.colors.spot, borderColor: theme.colors.spot },
   hideVisitedText: { fontSize: 11.5, fontWeight: '700', color: theme.colors.spot },
   hideVisitedTextActive: { color: '#fff' },
-  visitedFloat: {
-    position: 'absolute',
-    top: 10,
-    right: 10,
+  filterRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  filterTab: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: 'rgba(30, 122, 76, 0.94)',
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: theme.radius.pill,
-  },
-  visitedFloatText: { color: '#fff', fontSize: 11, fontWeight: '800' },
-  visitedInlineRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: theme.colors.spotSoft,
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: 7,
-  },
-  visitedInlineText: {
-    flex: 1,
-    fontSize: 11.5,
-    fontWeight: '700',
-    color: theme.colors.spot,
-  },
-  filterRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  filterTab: {
     paddingHorizontal: 12,
     paddingVertical: 7,
     borderRadius: theme.radius.pill,
-    backgroundColor: theme.colors.surface,
+    backgroundColor: 'rgba(255, 255, 255, 0.85)',
     borderWidth: 1,
     borderColor: theme.colors.border,
   },
-  filterTabActive: { backgroundColor: theme.colors.accent, borderColor: theme.colors.accent },
-  filterText: { fontSize: 12, fontWeight: '600', color: theme.colors.inkSecondary },
+  filterTabActive: { backgroundColor: theme.colors.ink, borderColor: theme.colors.ink },
+  filterText: { fontSize: 12, fontWeight: '700', color: theme.colors.inkSecondary },
   filterTextActive: { color: '#fff' },
   refreshIcon: {
     marginLeft: 'auto',
     width: 34,
     height: 34,
     borderRadius: 17,
-    backgroundColor: theme.colors.surface,
+    backgroundColor: 'rgba(255, 255, 255, 0.85)',
     borderWidth: 1,
     borderColor: theme.colors.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  loadingBox: { paddingVertical: 48, alignItems: 'center', gap: 12 },
-  loadingText: { fontSize: 13, color: theme.colors.inkMuted },
-  emptyBox: {
-    backgroundColor: theme.colors.surface,
-    borderRadius: theme.radius.lg,
-    padding: 32,
+  stateGlass: { borderRadius: 20 },
+  loadingBox: { paddingVertical: 42, paddingHorizontal: 20, alignItems: 'center', gap: 10 },
+  loadingTitle: { fontSize: 14.5, fontWeight: '700', color: theme.colors.ink },
+  loadingSub: { fontSize: 12, color: theme.colors.inkMuted },
+  emptyBox: { padding: 28, alignItems: 'center', gap: 10 },
+  emptyIconCircle: {
+    width: 58,
+    height: 58,
+    borderRadius: 29,
+    backgroundColor: theme.colors.accentSoft,
     alignItems: 'center',
-    gap: 8,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
+    justifyContent: 'center',
   },
-  emptyTitle: { fontSize: 15, fontWeight: '700', color: theme.colors.ink },
+  emptyTitle: { fontSize: 15.5, fontWeight: '800', color: theme.colors.ink, textAlign: 'center' },
   emptySub: { fontSize: 12.5, color: theme.colors.inkMuted, textAlign: 'center', lineHeight: 18 },
-  list: { gap: 14 },
+  emptyActionRow: { flexDirection: 'row', gap: 10, marginTop: 4, flexWrap: 'wrap', justifyContent: 'center' },
+  emptyPrimaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: theme.colors.ink,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: theme.radius.pill,
+  },
+  emptyPrimaryBtnText: { color: '#fff', fontSize: 12.5, fontWeight: '700' },
+  emptyGhostBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: theme.colors.accentSoft,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: theme.radius.pill,
+  },
+  emptyGhostBtnText: { color: theme.colors.accent, fontSize: 12.5, fontWeight: '700' },
+  list: { gap: 13 },
   poiCard: {
-    backgroundColor: theme.colors.surface,
-    borderRadius: theme.radius.lg,
+    backgroundColor: 'rgba(255, 255, 255, 0.92)',
+    borderRadius: 20,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: 'rgba(255, 255, 255, 0.95)',
     overflow: 'hidden',
+    ...Platform.select({
+      ios: {
+        shadowColor: '#1C1917',
+        shadowOffset: { width: 0, height: 6 },
+        shadowOpacity: 0.06,
+        shadowRadius: 14,
+      },
+      android: { elevation: 3 },
+      default: {},
+    }),
   },
   poiCardSelected: { borderColor: theme.colors.accent, borderWidth: 1.5 },
-  coverWrap: { position: 'relative', height: 156, backgroundColor: theme.colors.surfaceMuted },
+  coverWrap: { position: 'relative', height: 150, backgroundColor: theme.colors.surfaceMuted },
   coverImg: { width: '100%', height: '100%' },
+  coverFallback: {
+    width: '100%',
+    height: '100%',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  coverFallbackIcon: {
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    backgroundColor: 'rgba(255,255,255,0.75)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  coverFallbackLabel: { fontSize: 12.5, fontWeight: '700' },
   catBadgeFloat: {
     position: 'absolute',
     top: 10,
@@ -741,26 +969,68 @@ const styles = StyleSheet.create({
   foodBadge: { backgroundColor: 'rgba(217, 119, 6, 0.92)' },
   spotBadge: { backgroundColor: 'rgba(30, 122, 76, 0.92)' },
   catBadgeFloatText: { color: '#fff', fontSize: 11, fontWeight: '700' },
-  detailHintFloat: {
+  visitedFloat: {
     position: 'absolute',
-    bottom: 10,
+    top: 10,
     right: 10,
-    backgroundColor: 'rgba(28, 25, 23, 0.72)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(30, 122, 76, 0.94)',
     paddingHorizontal: 9,
     paddingVertical: 4,
     borderRadius: theme.radius.pill,
   },
-  detailHintText: { color: '#fff', fontSize: 11, fontWeight: '600' },
+  visitedFloatText: { color: '#fff', fontSize: 11, fontWeight: '800' },
+  detailHintFloat: {
+    position: 'absolute',
+    bottom: 10,
+    right: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: 'rgba(28, 25, 23, 0.68)',
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: theme.radius.pill,
+  },
+  detailHintText: { color: '#fff', fontSize: 11, fontWeight: '700' },
   poiBody: { padding: 14, gap: 8 },
   poiHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   poiName: { flex: 1, fontSize: 16, fontWeight: '800', color: theme.colors.ink },
-  ratingWrap: { flexDirection: 'row', alignItems: 'center', gap: 3 },
-  ratingText: { fontSize: 13, fontWeight: '800', color: theme.colors.ink },
-  priceText: { fontSize: 12, color: theme.colors.inkMuted },
-  poiSig: { fontSize: 12.5, color: theme.colors.inkSecondary, lineHeight: 18 },
+  ratingPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FEF3C7',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+  },
+  ratingText: { fontSize: 12.5, fontWeight: '800', color: '#B45309', marginLeft: 3 },
+  priceText: { fontSize: 11.5, fontWeight: '700', color: '#92400E' },
+  visitedInlineRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: theme.colors.spotSoft,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  visitedInlineText: { flex: 1, fontSize: 11.5, fontWeight: '700', color: theme.colors.spot },
+  addressRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  poiSig: { flex: 1, fontSize: 12.5, color: theme.colors.inkSecondary },
   tagRow: { flexDirection: 'row', gap: 6, flexWrap: 'wrap' },
-  tag: { backgroundColor: theme.colors.bg, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 },
-  tagText: { fontSize: 11, color: theme.colors.inkSecondary },
+  tag: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: theme.colors.bg,
+    paddingHorizontal: 8,
+    paddingVertical: 3.5,
+    borderRadius: 7,
+  },
+  tagText: { fontSize: 11, fontWeight: '600', color: theme.colors.inkSecondary },
   poiFooter: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -768,10 +1038,10 @@ const styles = StyleSheet.create({
     marginTop: 2,
     paddingTop: 10,
     borderTopWidth: 1,
-    borderTopColor: theme.colors.border,
+    borderTopColor: 'rgba(232, 226, 217, 0.8)',
   },
   distInfo: { flexDirection: 'row', alignItems: 'center', gap: 5, flex: 1 },
-  distText: { fontSize: 12, fontWeight: '600', color: theme.colors.inkSecondary },
+  distText: { fontSize: 12, fontWeight: '700', color: theme.colors.inkSecondary },
   poiActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   miniNavBtn: {
     width: 32,
@@ -793,43 +1063,40 @@ const styles = StyleSheet.create({
   selectBtnActive: { backgroundColor: theme.colors.accent },
   selectBtnText: { fontSize: 12, fontWeight: '700', color: theme.colors.accent },
   selectBtnTextActive: { color: '#fff' },
-  floatingBar: {
-    position: 'absolute',
-    left: 14,
-    right: 14,
-    bottom: 12,
-    backgroundColor: theme.colors.ink,
-    borderRadius: theme.radius.lg,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    gap: 10,
-  },
-  floatingTitle: { color: '#fff', fontSize: 13.5, fontWeight: '700' },
-  floatingSub: { color: '#A8A29E', fontSize: 11, marginTop: 1 },
-  floatingBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: theme.colors.accent,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    borderRadius: theme.radius.pill,
-  },
-  floatingBtnText: { color: '#fff', fontSize: 13, fontWeight: '700' },
   loadMoreFooter: { paddingVertical: 14, alignItems: 'center' },
   loadMoreRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   loadMoreText: { fontSize: 12.5, color: theme.colors.inkMuted },
   loadMoreBtn: {
-    paddingHorizontal: 18,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 16,
     paddingVertical: 9,
     borderRadius: theme.radius.pill,
-    backgroundColor: theme.colors.surface,
+    backgroundColor: 'rgba(255, 255, 255, 0.9)',
     borderWidth: 1,
     borderColor: theme.colors.border,
   },
   loadMoreBtnText: { fontSize: 12.5, fontWeight: '700', color: theme.colors.accent },
   loadMoreEnd: { fontSize: 12, color: theme.colors.inkMuted },
+  fabTouch: {
+    position: 'absolute',
+    right: 16,
+    bottom: 16,
+  },
+  fabGlass: {
+    borderRadius: theme.radius.pill,
+  },
+  fabInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 15,
+    paddingVertical: 10,
+  },
+  fabText: {
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: '800',
+  },
 });

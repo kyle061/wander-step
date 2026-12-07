@@ -16,18 +16,17 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Location from 'expo-location';
 import { Pedometer } from 'expo-sensors';
 import { Ionicons } from '@expo/vector-icons';
-import { ClientConfig, StrideProfile } from '../types';
+import { ClientConfig } from '../types';
 import { getServerUrl, setServerUrl } from '../services/api';
 import { theme } from '../theme';
 
 interface Props {
   clientConfig: ClientConfig | null;
-  strideCm: number;
-  strideProfile: StrideProfile;
-  calibratingStride: boolean;
+  healthGranted: boolean;
+  calibratingHealth: boolean;
   lastSyncedAt: string | null;
   visitedCount: number;
-  onCalibrateStride: () => Promise<void>;
+  onRequestHealthPermission: () => Promise<void>;
   onReloadBackend: () => Promise<void>;
 }
 
@@ -36,12 +35,11 @@ const STORAGE_STEP_ALERT_KEY = '@wander_step:step_goal_alert';
 
 export function SettingsScreen({
   clientConfig,
-  strideCm,
-  strideProfile,
-  calibratingStride,
+  healthGranted,
+  calibratingHealth,
   lastSyncedAt,
   visitedCount,
-  onCalibrateStride,
+  onRequestHealthPermission,
   onReloadBackend,
 }: Props) {
   const [urlInput, setUrlInput] = useState('http://localhost:3001');
@@ -196,6 +194,38 @@ export function SettingsScreen({
 
         <View style={styles.divider} />
 
+        <Pressable
+          style={styles.settingRow}
+          onPress={onRequestHealthPermission}
+          disabled={calibratingHealth}
+        >
+          <View style={[styles.iconBox, { backgroundColor: theme.colors.accentSoft }]}>
+            <Ionicons name="heart-outline" size={18} color={theme.colors.accent} />
+          </View>
+          <View style={styles.rowBody}>
+            <Text style={styles.rowTitle}>系统健康记录权限</Text>
+            <Text style={styles.rowSub}>
+              {healthGranted
+                ? '已授权 · 后台自动比对历史健康运动记录'
+                : '未授权 · 点击授权以自动读取历史运动数据'}
+            </Text>
+          </View>
+          {calibratingHealth ? (
+            <ActivityIndicator size="small" color={theme.colors.accent} />
+          ) : (
+            <>
+              <View style={[styles.statusBadge, healthGranted ? styles.badgeOk : styles.badgeWarn]}>
+                <Text style={[styles.statusBadgeText, healthGranted ? styles.badgeOkText : styles.badgeWarnText]}>
+                  {healthGranted ? '已开启' : '去开启'}
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color={theme.colors.inkMuted} />
+            </>
+          )}
+        </Pressable>
+
+        <View style={styles.divider} />
+
         <View style={styles.settingRow}>
           <View style={[styles.iconBox, { backgroundColor: theme.colors.blueSoft }]}>
             <Ionicons name="notifications-outline" size={18} color={theme.colors.blue} />
@@ -259,67 +289,6 @@ export function SettingsScreen({
             <Text style={styles.rowSub}>管理通知横幅、后台定位与自启动设置</Text>
           </View>
           <Ionicons name="open-outline" size={16} color={theme.colors.inkMuted} />
-        </Pressable>
-      </View>
-
-      {/* Section 2: Automatic Health-Calibrated Personal Stride (No Manual Input) */}
-      <Text style={styles.groupHeader}>个人步长（健康记录自动校准）</Text>
-      <View style={styles.cardPadded}>
-        <View style={styles.strideHeaderRow}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.title}>健康历史自动步长比对</Text>
-            <Text style={styles.sub}>
-              无需手动填写，系统调用健康权限读取历史步数与步行距离，自动为本人计算专属步长。
-            </Text>
-          </View>
-          <View
-            style={[
-              styles.statusBadge,
-              strideProfile.source !== 'default' ? styles.badgeOk : styles.badgeWarn,
-            ]}
-          >
-            <Text
-              style={[
-                styles.statusBadgeText,
-                strideProfile.source !== 'default' ? styles.badgeOkText : styles.badgeWarnText,
-              ]}
-            >
-              {strideProfile.source === 'health_connect'
-                ? '健康历史已校准'
-                : strideProfile.source === 'apple_health'
-                  ? 'Apple 健康已校准'
-                  : strideProfile.source === 'motion_gps'
-                    ? '步行轨迹已校准'
-                    : '待授权校准'}
-            </Text>
-          </View>
-        </View>
-
-        <View style={styles.autoStrideBox}>
-          <Text style={styles.strideValue}>{strideCm} cm</Text>
-          <Text style={styles.strideHint}>
-            每 1 公里约 {Math.round(1000 / (strideCm / 100)).toLocaleString()} 步
-          </Text>
-          <Text style={styles.strideDetail}>{strideProfile.statusMessage}</Text>
-        </View>
-
-        <Pressable
-          style={styles.calibrateBtn}
-          onPress={onCalibrateStride}
-          disabled={calibratingStride}
-        >
-          {calibratingStride ? (
-            <ActivityIndicator size="small" color="#fff" />
-          ) : (
-            <>
-              <Ionicons name="heart-outline" size={16} color="#fff" />
-              <Text style={styles.calibrateBtnText}>
-                {strideProfile.permissionStatus === 'granted'
-                  ? '重新从健康历史比对步长'
-                  : '授权健康权限并自动比对步长'}
-              </Text>
-            </>
-          )}
         </Pressable>
       </View>
 
@@ -569,39 +538,6 @@ const styles = StyleSheet.create({
   },
   secondaryBtnText: { color: theme.colors.ink, fontSize: 13, fontWeight: '700' },
   msg: { fontSize: 12, color: theme.colors.inkSecondary, textAlign: 'center' },
-  strideHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  autoStrideBox: {
-    alignItems: 'center',
-    backgroundColor: theme.colors.bg,
-    paddingVertical: 14,
-    paddingHorizontal: 12,
-    borderRadius: theme.radius.md,
-    gap: 4,
-  },
-  strideValue: { fontSize: 26, fontWeight: '800', color: theme.colors.ink },
-  strideHint: { fontSize: 12, color: theme.colors.inkSecondary, fontWeight: '600' },
-  strideDetail: {
-    fontSize: 11.5,
-    color: theme.colors.inkMuted,
-    textAlign: 'center',
-    lineHeight: 16,
-    marginTop: 2,
-  },
-  calibrateBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    backgroundColor: theme.colors.spot,
-    paddingVertical: 11,
-    borderRadius: theme.radius.sm,
-  },
-  calibrateBtnText: { color: '#fff', fontSize: 13, fontWeight: '700' },
   modalBackdrop: {
     flex: 1,
     backgroundColor: 'rgba(28,25,23,0.5)',

@@ -43,6 +43,7 @@ import {
 import {
   getNextUncompletedStop,
   processLocationForActiveRoute,
+  refreshBackgroundLiveDisplay,
   resumeActiveRouteIfNeeded,
   setTrackedStepsForBackground,
   startActiveRoute,
@@ -279,10 +280,17 @@ function MainApp() {
     return () => sub.remove();
   }, []);
 
-  // Auto-sync when app moves to background, and re-hydrate any background auto check-ins on resume
+  // Auto-sync when app moves to background, push fresh Dynamic Island / background live capsule,
+  // and re-hydrate any background auto check-ins on resume
   useEffect(() => {
     const sub = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'background' || nextState === 'inactive') {
+        refreshBackgroundLiveDisplay(
+          stepsRef.current,
+          !locationRef.current.isSimulated
+            ? { lat: locationRef.current.lat, lng: locationRef.current.lng }
+            : undefined
+        ).catch(() => {});
         performCloudUpload('background_idle')
           .then((res) => {
             if (res) setLastSyncedAt(res.lastSyncedAt);
@@ -746,12 +754,11 @@ function MainApp() {
         {activeTab === 'settings' && (
           <SettingsScreen
             clientConfig={clientConfig}
-            strideCm={strideCm}
-            strideProfile={strideProfile}
-            calibratingStride={calibratingStride}
+            healthGranted={strideProfile.permissionStatus === 'granted'}
+            calibratingHealth={calibratingStride}
             lastSyncedAt={lastSyncedAt}
             visitedCount={visitedSpots.length}
-            onCalibrateStride={handleCalibrateStride}
+            onRequestHealthPermission={handleCalibrateStride}
             onReloadBackend={async () => {
               await loadConfig();
               await loadNearby();
@@ -766,17 +773,18 @@ function MainApp() {
         )}
       </View>
 
-      {/* Active Route Live Bar (Fallback normal display when Dynamic Island is unavailable) */}
+      {/* Swipeable Fixed Floating Active Route Card */}
       {activeSession?.isActive ? (
         <ActiveRouteBanner
           session={activeSession}
           nextStop={nextActiveStop}
+          currentLocation={location}
           distanceToNextMeters={distanceToNextMeters}
-          currentSteps={currentSteps}
           onPressOpenPlanner={() => {
             setPlan(activeSession.plan);
             setActiveTab('planner');
           }}
+          onPressStopDetail={(stop) => setDetailPoi(stop)}
           onStopRoute={handleStopRoute}
         />
       ) : null}

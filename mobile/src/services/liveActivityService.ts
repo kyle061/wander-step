@@ -2,7 +2,7 @@ import { NativeModules, Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import { ActiveRouteSession, LiveDisplayMode, PlanStop } from '../types';
 
-const CHANNEL_LIVE_ROUTE = 'wanderstep-live-route';
+const CHANNEL_LIVE_ISLAND = 'wanderstep-live-island';
 const CHANNEL_AUTO_CHECKIN = 'wanderstep-auto-checkin';
 const LIVE_NOTIFICATION_ID = 'wanderstep-active-route-live';
 
@@ -45,11 +45,14 @@ export async function initNotifications(): Promise<void> {
 
   if (Platform.OS === 'android') {
     try {
-      await Notifications.setNotificationChannelAsync(CHANNEL_LIVE_ROUTE, {
-        name: '行程实时进度（后台挂起）',
-        importance: Notifications.AndroidImportance.LOW,
+      // Silent DEFAULT importance channel so Android 14-16 / ColorOS Fluid Cloud displays it prominently in background
+      await Notifications.setNotificationChannelAsync(CHANNEL_LIVE_ISLAND, {
+        name: '行程灵动胶囊与实时进度',
+        importance: Notifications.AndroidImportance.DEFAULT,
+        sound: null,
         vibrationPattern: [0],
         enableVibrate: false,
+        showBadge: false,
         lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
         bypassDnd: false,
       });
@@ -98,6 +101,20 @@ function formatDistanceText(meters: number | null): string {
   return `${Math.max(1, Math.round(meters))}m`;
 }
 
+export function buildLiveTransitSummary(stop: PlanStop | null): string {
+  if (!stop) return '全部站点已打卡';
+  const td = stop.transitDetail;
+  if (stop.needsSubway && td) {
+    const linePart = td.lines?.length ? td.lines.join('→') : '地铁';
+    return `🚇 ${linePart} 乘车${td.rideMinutes}分 · 走路${td.walkMinutes}分`;
+  }
+  if (stop.needsSubway) {
+    return `🚇 乘地铁 · 走路约${stop.walkFromPrevMinutes}分`;
+  }
+  const walkMin = td?.walkMinutes ?? stop.walkFromPrevMinutes;
+  return `🚶 走路约${walkMin}分`;
+}
+
 export async function startOrUpdateLiveRouteDisplay(params: {
   session: ActiveRouteSession;
   nextStop: PlanStop | null;
@@ -109,25 +126,32 @@ export async function startOrUpdateLiveRouteDisplay(params: {
   const totalCount = session.plan.stops.length;
   const completedCount = session.completedStopIds.length;
   const distStr = formatDistanceText(distanceToNextMeters);
+  const transitBrief = buildLiveTransitSummary(nextStop);
 
   const title = nextStop
-    ? `步履寻味 · 下一站：${nextStop.name}`
-    : `步履寻味 · 行程已全部打卡 (${completedCount}/${totalCount})`;
+    ? `${nextStop.name}${distStr ? ` · ${distStr}` : ''} (${completedCount}/${totalCount})`
+    : `行程已全部打卡 (${completedCount}/${totalCount})`;
   const body = nextStop
-    ? `${distStr ? `距目标 ${distStr} · ` : ''}已打卡 ${completedCount}/${totalCount} 站 · 今日 ${currentSteps.toLocaleString()} 步`
+    ? `${transitBrief}${nextStop.transitDetail?.howToRide && nextStop.needsSubway ? ` | ${nextStop.transitDetail.howToRide}` : ''}`
     : `${session.plan.title} 已全部完成 · 今日 ${currentSteps.toLocaleString()} 步`;
 
-  // 1. Prefer native iOS Dynamic Island / Live Activity when supported
+  // 1. Native iOS Dynamic Island / Live Activity when available
   const bridge = getNativeDynamicIslandBridge();
   if (bridge && (await isDynamicIslandSupported())) {
+    const td = nextStop?.transitDetail;
     const payload = {
       planId: session.planId,
       routeTitle: session.plan.title,
       city: session.plan.city,
       nextStopName: nextStop?.name || '全部完成',
       nextStopCategory: nextStop?.category || 'attraction',
+      subwayLine: td?.lines?.join('→') || '',
+      howToRide: td?.howToRide || nextStop?.transitAdvice || '',
+      rideMinutes: td?.rideMinutes || 0,
+      walkMinutes: td?.walkMinutes ?? nextStop?.walkFromPrevMinutes ?? 0,
+      transitBrief,
       distanceMeters: distanceToNextMeters ?? -1,
-      distanceText: distStr || '计算中',
+      distanceText: distStr || '定位中',
       completedCount,
       totalCount,
       currentSteps,
@@ -143,11 +167,11 @@ export async function startOrUpdateLiveRouteDisplay(params: {
       }
       return 'dynamic_island';
     } catch {
-      // Fall through to standard ongoing notification / banner
+      // Fall through to persistent background notification
     }
   }
 
-  // 2. Fallback: persistent ongoing system notification (Android status bar / lock screen / Fluid Cloud)
+  // 2. Background Live Capsule / Persistent Ongoing Notification (Android Fluid Cloud / Lock Screen / iOS)
   if (Platform.OS !== 'web') {
     try {
       await initNotifications();
@@ -157,11 +181,12 @@ export async function startOrUpdateLiveRouteDisplay(params: {
           identifier: LIVE_NOTIFICATION_ID,
           content: {
             title,
+            subtitle: nextStop ? transitBrief : undefined,
             body,
             sticky: Platform.OS === 'android',
             autoDismiss: false,
             sound: false,
-            priority: Notifications.AndroidNotificationPriority.LOW,
+            priority: Notifications.AndroidNotificationPriority.DEFAULT,
             data: {
               type: 'live_route_status',
               planId: session.planId,
@@ -170,13 +195,13 @@ export async function startOrUpdateLiveRouteDisplay(params: {
           },
           trigger:
             Platform.OS === 'android'
-              ? { channelId: CHANNEL_LIVE_ROUTE }
+              ? { channelId: CHANNEL_LIVE_ISLAND }
               : null,
         });
         return 'ongoing_notification';
       }
     } catch {
-      // ignore and fall back to in-app normal banner
+      // fallback to in-app floating card
     }
   }
 
@@ -222,8 +247,8 @@ export async function sendAutoCheckInNotification(params: {
 
     await Notifications.scheduleNotificationAsync({
       content: {
-        title: `🎉 已到达并自动打卡：${params.stop.name}`,
-        body: `行程进度 ${params.completedCount}/${params.totalCount} · ${remainingHint}`,
+        title: `已到达并自动打卡：${params.stop.name}`,
+        body: `进度 ${params.completedCount}/${params.totalCount} · ${remainingHint}`,
         sound: true,
         priority: Notifications.AndroidNotificationPriority.HIGH,
         data: {

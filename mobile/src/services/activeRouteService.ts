@@ -12,6 +12,7 @@ import {
   loadLocalStrideCm,
 } from './cloudSyncService';
 import {
+  buildLiveTransitSummary,
   requestNotificationPermission,
   sendAutoCheckInNotification,
   startOrUpdateLiveRouteDisplay,
@@ -130,6 +131,9 @@ export async function processLocationForActiveRoute(
 
     // Trigger silent cloud upload in background on auto check-in
     performCloudUpload('realtime').catch(() => {});
+
+    // Refresh Android foreground service notification to reflect the new next stop
+    startBackgroundLocationUpdates(nextStopAfter).catch(() => {});
   }
 
   const liveMode = await startOrUpdateLiveRouteDisplay({
@@ -172,7 +176,7 @@ if (Platform.OS !== 'web' && !TaskManager.isTaskDefined(WANDER_STEP_ROUTE_TRACKI
   });
 }
 
-async function startBackgroundLocationUpdates(nextStopName: string): Promise<boolean> {
+async function startBackgroundLocationUpdates(nextStop: PlanStop | null): Promise<boolean> {
   if (Platform.OS === 'web') return false;
   try {
     let fg = await Location.getForegroundPermissionsAsync();
@@ -187,7 +191,6 @@ async function startBackgroundLocationUpdates(nextStopName: string): Promise<boo
         bg = await Location.requestBackgroundPermissionsAsync();
       }
       if (bg.status !== 'granted') {
-        // Fallback: foreground tracking still works while app is open
         return false;
       }
     } catch {
@@ -201,6 +204,7 @@ async function startBackgroundLocationUpdates(nextStopName: string): Promise<boo
       await Location.stopLocationUpdatesAsync(WANDER_STEP_ROUTE_TRACKING_TASK);
     }
 
+    const transitBrief = buildLiveTransitSummary(nextStop);
     await Location.startLocationUpdatesAsync(WANDER_STEP_ROUTE_TRACKING_TASK, {
       accuracy: Location.Accuracy.Balanced,
       timeInterval: 10000,
@@ -210,10 +214,8 @@ async function startBackgroundLocationUpdates(nextStopName: string): Promise<boo
       pausesUpdatesAutomatically: false,
       activityType: Location.ActivityType.Fitness,
       foregroundService: {
-        notificationTitle: '步履寻味 · 行程后台进行中',
-        notificationBody: nextStopName
-          ? `正在前往「${nextStopName}」，到达景点自动打卡`
-          : '行程已开启，到达景点将自动打卡并同步云端',
+        notificationTitle: nextStop ? `下一站：${nextStop.name}` : '步履寻味 · 行程已完成',
+        notificationBody: nextStop ? transitBrief : '所有站点已打卡完成',
         notificationColor: '#C85A32',
       },
     });
@@ -284,7 +286,7 @@ export async function startActiveRoute(params: {
   const session: ActiveRouteSession = { ...baseSession, liveMode };
   await saveLocalActiveSession(session);
 
-  const backgroundTrackingActive = await startBackgroundLocationUpdates(nextStop?.name || '');
+  const backgroundTrackingActive = await startBackgroundLocationUpdates(nextStop);
 
   // If user is already right at a stop when starting, evaluate immediately
   if (params.currentLocation) {
@@ -351,6 +353,34 @@ export async function updateActiveRouteSessionStops(params: {
   return nextSession;
 }
 
+export async function refreshBackgroundLiveDisplay(
+  currentSteps: number,
+  currentLocation?: { lat: number; lng: number }
+): Promise<void> {
+  latestStepsCache = currentSteps;
+  const session = await loadLocalActiveSession();
+  if (!session || !session.isActive) return;
+
+  const nextStop = getNextUncompletedStop(session);
+  const dist =
+    nextStop && currentLocation
+      ? haversineMeters(
+          currentLocation.lat,
+          currentLocation.lng,
+          nextStop.lat,
+          nextStop.lng
+        )
+      : null;
+
+  await startOrUpdateLiveRouteDisplay({
+    session,
+    nextStop,
+    distanceToNextMeters: dist,
+    currentSteps,
+    isInitialStart: false,
+  });
+}
+
 export async function stopActiveRoute(): Promise<void> {
   await stopBackgroundLocationUpdates();
   await stopLiveRouteDisplay();
@@ -391,7 +421,7 @@ export async function resumeActiveRouteIfNeeded(
     isInitialStart: false,
   });
 
-  await startBackgroundLocationUpdates(nextStop?.name || '');
+  await startBackgroundLocationUpdates(nextStop);
 
   if (liveMode !== session.liveMode) {
     const updated = { ...session, liveMode, updatedAt: new Date().toISOString() };

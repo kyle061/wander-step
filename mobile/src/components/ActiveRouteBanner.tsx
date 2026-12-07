@@ -1,116 +1,240 @@
-import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Dimensions,
+  LayoutChangeEvent,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { ActiveRouteSession, PlanStop } from '../types';
 import { theme } from '../theme';
+import { haversineMeters } from '../services/cloudSyncService';
 import { openAmapNavigation } from './RouteMapCard';
 
 interface Props {
   session: ActiveRouteSession;
   nextStop: PlanStop | null;
+  currentLocation?: { lat: number; lng: number; isSimulated?: boolean };
   distanceToNextMeters: number | null;
-  currentSteps: number;
   onPressOpenPlanner: () => void;
+  onPressStopDetail: (stop: PlanStop) => void;
   onStopRoute: () => void;
 }
 
 function formatDistance(meters: number | null): string {
-  if (meters === null || !Number.isFinite(meters)) return '定位中';
+  if (meters === null || !Number.isFinite(meters)) return '';
   if (meters >= 1000) return `${(meters / 1000).toFixed(1)}km`;
   return `${Math.max(1, Math.round(meters))}m`;
+}
+
+function buildCompactTransitLine(stop: PlanStop): string {
+  const td = stop.transitDetail;
+  if (stop.needsSubway && td) {
+    const linePart = td.lines?.length ? td.lines.join('→') : '地铁';
+    return `🚇 ${linePart} · 乘车${td.rideMinutes}分 · 走路${td.walkMinutes}分`;
+  }
+  if (stop.needsSubway) {
+    return `🚇 地铁/公交 · 走路约${stop.walkFromPrevMinutes}分`;
+  }
+  const walkMin = td?.walkMinutes ?? stop.walkFromPrevMinutes;
+  const walkM = td?.walkMeters ?? stop.walkFromPrevMeters;
+  return `🚶 走路约${walkMin}分 · ${walkM}m`;
 }
 
 export function ActiveRouteBanner({
   session,
   nextStop,
+  currentLocation,
   distanceToNextMeters,
-  currentSteps,
   onPressOpenPlanner,
+  onPressStopDetail,
   onStopRoute,
 }: Props) {
-  const totalStops = session.plan.stops.length;
-  const completedCount = session.completedStopIds.length;
-  const modeLabel =
-    session.liveMode === 'dynamic_island' ? '灵动岛同步中' : '后台挂起中';
+  const stops = session.plan.stops || [];
+  const completedSet = useMemo(() => new Set(session.completedStopIds || []), [session.completedStopIds]);
+  const scrollRef = useRef<ScrollView | null>(null);
+  const [cardWidth, setCardWidth] = useState<number>(Dimensions.get('window').width - 24);
+  const [activeIndex, setActiveIndex] = useState<number>(0);
+
+  const nextStopIndex = useMemo(() => {
+    if (!stops.length) return 0;
+    if (!nextStop) return stops.length - 1;
+    const idx = stops.findIndex((s) => s.id === nextStop.id);
+    return idx >= 0 ? idx : 0;
+  }, [stops, nextStop]);
+
+  // Automatically focus the current next uncompleted stop when route starts or advances
+  useEffect(() => {
+    setActiveIndex(nextStopIndex);
+    if (scrollRef.current && cardWidth > 0) {
+      scrollRef.current.scrollTo({ x: nextStopIndex * cardWidth, animated: true });
+    }
+  }, [nextStopIndex, cardWidth, session.planId]);
+
+  const handleLayout = (e: LayoutChangeEvent) => {
+    const w = Math.floor(e.nativeEvent.layout.width);
+    if (w > 0 && Math.abs(w - cardWidth) > 2) {
+      setCardWidth(w);
+    }
+  };
+
+  if (!stops.length) return null;
 
   return (
-    <Pressable style={styles.wrap} onPress={onPressOpenPlanner}>
-      <View style={styles.left}>
-        <View style={styles.statusRow}>
-          <View style={styles.liveDot} />
-          <Text style={styles.modeText}>{modeLabel}</Text>
-          <Text style={styles.sep}>·</Text>
-          <Text style={styles.progressText}>
-            已打卡 {completedCount}/{totalStops}
-          </Text>
-          <Text style={styles.sep}>·</Text>
-          <Text style={styles.stepsText}>{currentSteps.toLocaleString()} 步</Text>
+    <View style={styles.outerWrap} onLayout={handleLayout}>
+      <ScrollView
+        ref={scrollRef}
+        horizontal
+        pagingEnabled
+        showsHorizontalScrollIndicator={false}
+        decelerationRate="fast"
+        onMomentumScrollEnd={(e) => {
+          if (cardWidth <= 0) return;
+          const idx = Math.round(e.nativeEvent.contentOffset.x / cardWidth);
+          setActiveIndex(Math.max(0, Math.min(stops.length - 1, idx)));
+        }}
+      >
+        {stops.map((stop, idx) => {
+          const isDone = completedSet.has(stop.id);
+          const isCurrentNext = nextStop?.id === stop.id;
+          let distMeters: number | null = null;
+          if (isCurrentNext && distanceToNextMeters !== null) {
+            distMeters = distanceToNextMeters;
+          } else if (currentLocation && !currentLocation.isSimulated) {
+            distMeters = haversineMeters(
+              currentLocation.lat,
+              currentLocation.lng,
+              stop.lat,
+              stop.lng
+            );
+          }
+          const distStr = formatDistance(distMeters);
+          const transitSummary = buildCompactTransitLine(stop);
+
+          return (
+            <Pressable
+              key={stop.id}
+              style={[styles.slide, { width: cardWidth }]}
+              onPress={() => onPressStopDetail(stop)}
+              onLongPress={onPressOpenPlanner}
+            >
+              <View style={styles.left}>
+                <View style={styles.topRow}>
+                  <View style={[styles.dot, isDone ? styles.dotDone : isCurrentNext ? styles.dotLive : styles.dotPending]} />
+                  <Text style={styles.indexText}>
+                    第 {idx + 1}/{stops.length} 站
+                  </Text>
+                  <Text style={styles.stopName} numberOfLines={1}>
+                    {stop.name}
+                  </Text>
+                  {isDone ? (
+                    <Text style={styles.doneTag}>已打卡</Text>
+                  ) : distStr ? (
+                    <Text style={styles.distTag}>{distStr}</Text>
+                  ) : null}
+                </View>
+
+                <Text style={styles.transitLine} numberOfLines={1}>
+                  {transitSummary}
+                </Text>
+              </View>
+
+              <View style={styles.actions}>
+                <Pressable
+                  style={styles.navBtn}
+                  onPress={(e) => {
+                    e.stopPropagation();
+                    openAmapNavigation(
+                      stop.lat,
+                      stop.lng,
+                      stop.name,
+                      stop.transitMode || 'walk'
+                    );
+                  }}
+                >
+                  <Ionicons name="navigate" size={14} color="#fff" />
+                </Pressable>
+                <Pressable
+                  style={styles.stopBtn}
+                  onPress={(e) => {
+                    e.stopPropagation();
+                    onStopRoute();
+                  }}
+                >
+                  <Text style={styles.stopBtnText}>结束</Text>
+                </Pressable>
+              </View>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+
+      {/* Swipe pagination dots */}
+      {stops.length > 1 ? (
+        <View style={styles.dotsRow}>
+          {stops.map((s, idx) => (
+            <View
+              key={s.id}
+              style={[
+                styles.pageDot,
+                idx === activeIndex && styles.pageDotActive,
+                completedSet.has(s.id) && idx !== activeIndex && styles.pageDotDone,
+              ]}
+            />
+          ))}
         </View>
-
-        <Text style={styles.nextLine} numberOfLines={1}>
-          {nextStop
-            ? `下一站：${nextStop.name}（距 ${formatDistance(distanceToNextMeters)} · 到达自动打卡）`
-            : `🎉 ${session.plan.title} 已全部打卡完成`}
-        </Text>
-      </View>
-
-      <View style={styles.actions}>
-        {nextStop ? (
-          <Pressable
-            style={styles.navBtn}
-            onPress={(e) => {
-              e.stopPropagation();
-              openAmapNavigation(
-                nextStop.lat,
-                nextStop.lng,
-                nextStop.name,
-                nextStop.transitMode || 'walk'
-              );
-            }}
-          >
-            <Ionicons name="navigate" size={14} color="#fff" />
-          </Pressable>
-        ) : null}
-        <Pressable
-          style={styles.stopBtn}
-          onPress={(e) => {
-            e.stopPropagation();
-            onStopRoute();
-          }}
-        >
-          <Text style={styles.stopBtnText}>结束</Text>
-        </Pressable>
-      </View>
-    </Pressable>
+      ) : null}
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  wrap: {
+  outerWrap: {
     marginHorizontal: 12,
     marginBottom: 8,
     backgroundColor: theme.colors.ink,
     borderRadius: theme.radius.lg,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+    overflow: 'hidden',
+  },
+  slide: {
+    paddingHorizontal: 13,
+    paddingTop: 10,
+    paddingBottom: 7,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
   },
-  left: { flex: 1, gap: 3 },
-  statusRow: { flexDirection: 'row', alignItems: 'center', gap: 5, flexWrap: 'wrap' },
-  liveDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-    backgroundColor: '#22C55E',
+  left: { flex: 1, gap: 4 },
+  topRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  dot: { width: 7, height: 7, borderRadius: 4 },
+  dotLive: { backgroundColor: '#22C55E' },
+  dotDone: { backgroundColor: '#60A5FA' },
+  dotPending: { backgroundColor: '#A8A29E' },
+  indexText: { fontSize: 11, fontWeight: '700', color: '#D6D3D1' },
+  stopName: { flex: 1, fontSize: 13.5, fontWeight: '800', color: '#fff' },
+  doneTag: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#86EFAC',
+    backgroundColor: 'rgba(34,197,94,0.18)',
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 6,
   },
-  modeText: { fontSize: 11, fontWeight: '700', color: '#86EFAC' },
-  sep: { fontSize: 11, color: '#78716C' },
-  progressText: { fontSize: 11, fontWeight: '700', color: '#F5F5F4' },
-  stepsText: { fontSize: 11, fontWeight: '600', color: '#D6D3D1' },
-  nextLine: { fontSize: 12.5, fontWeight: '700', color: '#fff' },
+  distTag: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#FDE68A',
+    backgroundColor: 'rgba(251,191,36,0.16)',
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 6,
+  },
+  transitLine: { fontSize: 11.5, fontWeight: '600', color: '#E7E5E4' },
   actions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   navBtn: {
     width: 30,
@@ -127,4 +251,24 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255,255,255,0.14)',
   },
   stopBtnText: { fontSize: 11.5, fontWeight: '700', color: '#FCA5A5' },
+  dotsRow: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 5,
+    paddingBottom: 6,
+  },
+  pageDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 2.5,
+    backgroundColor: 'rgba(255,255,255,0.28)',
+  },
+  pageDotActive: {
+    width: 14,
+    backgroundColor: theme.colors.accent,
+  },
+  pageDotDone: {
+    backgroundColor: '#22C55E',
+  },
 });

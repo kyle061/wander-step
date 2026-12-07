@@ -39,6 +39,29 @@ export interface LocationInfo {
   isSimulated: boolean;
 }
 
+export interface TransitLegDetail {
+  lineName: string;
+  direction?: string;
+  departureStop: string;
+  arrivalStop: string;
+  entrance?: string;
+  exit?: string;
+  stopCount: number;
+  rideMinutes: number;
+  isMetro?: boolean;
+}
+
+export interface TransitDetail {
+  mode: 'walk' | 'subway' | 'bus' | 'taxi';
+  lines: string[];
+  legs: TransitLegDetail[];
+  rideMinutes: number;
+  walkMinutes: number;
+  walkMeters: number;
+  totalMinutes: number;
+  howToRide: string;
+}
+
 export interface PlanStop extends Poi {
   order: number;
   arrivalTime: string;
@@ -47,6 +70,7 @@ export interface PlanStop extends Poi {
   transitMode?: 'walk' | 'subway' | 'taxi';
   needsSubway?: boolean;
   transitDistanceMeters?: number;
+  transitDetail?: TransitDetail;
   transitLabel?: string;
   transitAdvice?: string;
   walkFromPrevMeters: number;

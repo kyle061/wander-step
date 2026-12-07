@@ -1,4 +1,4 @@
-import { getWalkingSegment } from './amapService.js';
+import { getTransitSegment, getWalkingSegment } from './amapService.js';
 import { buildRealSearchImages } from './poiDetailService.js';
 import { estimateVenueSteps, haversineMeters, stepsToCalories, stepsToDistanceKm } from './stepService.js';
 
@@ -199,7 +199,11 @@ async function callAiFullPlanner({
       "lng": 120.15,
       "tags": ["标签1", "标签2"],
       "highlight": "具体推荐玩法或必点招牌菜(25字内)",
-      "transitAdvice": "从上一站过来是否需要坐地铁/打车及具体线路或站点建议(25字内)",
+      "subwayLine": "若需乘地铁请写具体几号线(如地铁1号线)，纯步行留空",
+      "howToRide": "具体乘车步骤：哪站上车、坐几站、是否换乘、哪站下车(40字内)",
+      "rideMinutes": 0,
+      "walkMinutes": 8,
+      "transitAdvice": "从上一站过来的交通简述(25字内)",
       "tip": "实用避坑或时间建议(25字内)"
     }
   ]
@@ -322,6 +326,10 @@ export async function generateRoutePlan({
           departureTime: s.departureTime || '',
           stayMinutes: Number(s.stayMinutes) || (category === 'food' ? meta.stayFoodMin : meta.staySpotMin),
           highlight: s.highlight || '推荐前往打卡体验',
+          aiSubwayLine: s.subwayLine || '',
+          aiHowToRide: s.howToRide || '',
+          aiRideMinutes: Number(s.rideMinutes) || 0,
+          aiWalkMinutes: Number(s.walkMinutes) || 0,
           transitAdvice: s.transitAdvice || '',
           tip: s.tip || '',
         };
@@ -352,13 +360,49 @@ export async function generateRoutePlan({
     const venueSteps = estimateVenueSteps(poi.category, intensity);
     const stayMin = poi.stayMinutes || (poi.category === 'food' ? meta.stayFoodMin : meta.staySpotMin);
 
-    const isTransit = seg.distanceMeters > 1800;
-    const transitMode = seg.distanceMeters > 10000 ? 'taxi' : isTransit ? 'subway' : 'walk';
-    const effectiveWalkSteps = isTransit ? 650 : seg.walkSteps;
-    const effectiveWalkMeters = isTransit ? 480 : seg.distanceMeters;
-    const effectiveMoveMinutes = isTransit
-      ? Math.max(12, Math.round(seg.distanceMeters / 420) + 6)
-      : seg.durationMinutes;
+    // Fetch real AMap subway/bus transit plan whenever walking distance > 1000m
+    let transitPlan = null;
+    if (seg.distanceMeters > 1000) {
+      transitPlan = await getTransitSegment(cursor, { lat: poi.lat, lng: poi.lng }, city, amapKey, strideCm);
+    }
+
+    const useRealTransit = Boolean(transitPlan && transitPlan.legs.length > 0 && seg.distanceMeters > 1000);
+    const isTransit = useRealTransit || seg.distanceMeters > 1500;
+    const transitMode = useRealTransit
+      ? transitPlan.mode === 'bus'
+        ? 'subway'
+        : transitPlan.mode
+      : seg.distanceMeters > 10000
+        ? 'taxi'
+        : isTransit
+          ? 'subway'
+          : 'walk';
+
+    const effectiveWalkMeters = useRealTransit
+      ? transitPlan.walkMeters
+      : isTransit
+        ? Math.min(700, Math.max(320, Math.round(seg.distanceMeters * 0.14)))
+        : seg.distanceMeters;
+    const effectiveWalkSteps = useRealTransit
+      ? transitPlan.walkSteps
+      : isTransit
+        ? Math.round(effectiveWalkMeters / (strideCm / 100))
+        : seg.walkSteps;
+    const walkOnlyMinutes = useRealTransit
+      ? transitPlan.walkMinutes
+      : isTransit
+        ? poi.aiWalkMinutes || Math.max(4, Math.round(effectiveWalkMeters / 75))
+        : seg.durationMinutes;
+    const rideMinutes = useRealTransit
+      ? transitPlan.rideMinutes
+      : isTransit
+        ? poi.aiRideMinutes || Math.max(8, Math.round(seg.distanceMeters / 450))
+        : 0;
+    const effectiveMoveMinutes = useRealTransit
+      ? transitPlan.totalMinutes
+      : isTransit
+        ? rideMinutes + walkOnlyMinutes
+        : seg.durationMinutes;
 
     clockMinutes += effectiveMoveMinutes;
     const arrivalTime = poi.arrivalTime || formatClock(clockMinutes);
@@ -366,16 +410,51 @@ export async function generateRoutePlan({
     const departureTime = poi.departureTime || formatClock(clockMinutes);
 
     totalWalkMeters += effectiveWalkMeters;
-    totalWalkMinutes += isTransit ? 7 : seg.durationMinutes;
+    totalWalkMinutes += walkOnlyMinutes;
     totalSteps += effectiveWalkSteps + venueSteps;
 
     const distKm = (seg.distanceMeters / 1000).toFixed(1);
+    const transitDetail = useRealTransit
+      ? {
+          mode: transitPlan.mode,
+          lines: transitPlan.lines,
+          legs: transitPlan.legs,
+          rideMinutes: transitPlan.rideMinutes,
+          walkMinutes: transitPlan.walkMinutes,
+          walkMeters: transitPlan.walkMeters,
+          totalMinutes: transitPlan.totalMinutes,
+          howToRide: transitPlan.howToRide,
+        }
+      : isTransit
+        ? {
+            mode: transitMode,
+            lines: poi.aiSubwayLine ? [poi.aiSubwayLine] : [],
+            legs: [],
+            rideMinutes,
+            walkMinutes: walkOnlyMinutes,
+            walkMeters: effectiveWalkMeters,
+            totalMinutes: effectiveMoveMinutes,
+            howToRide:
+              poi.aiHowToRide ||
+              poi.transitAdvice ||
+              `建议乘地铁/公交前往（约 ${distKm}km），乘车约 ${rideMinutes} 分钟，进出站步行约 ${walkOnlyMinutes} 分钟`,
+          }
+        : {
+            mode: 'walk',
+            lines: [],
+            legs: [],
+            rideMinutes: 0,
+            walkMinutes: walkOnlyMinutes,
+            walkMeters: effectiveWalkMeters,
+            totalMinutes: walkOnlyMinutes,
+            howToRide: '距离较近，直接步行前往即可',
+          };
+
+    const linesSummary = transitDetail.lines.length > 0 ? transitDetail.lines.join(' → ') : '地铁/公交';
     const transitLabel =
       transitMode === 'walk'
-        ? `步行 ${seg.distanceMeters}m · 约 ${effectiveMoveMinutes} 分钟 · ${effectiveWalkSteps.toLocaleString()} 步`
-        : transitMode === 'subway'
-          ? `需坐地铁/打车（距上站 ${distKm}km · 约 ${effectiveMoveMinutes} 分钟 · 出站步行约 ${effectiveWalkSteps} 步）`
-          : `路程较远建议地铁/打车（${distKm}km · 约 ${effectiveMoveMinutes} 分钟 · 换乘步行约 ${effectiveWalkSteps} 步）`;
+        ? `步行 ${effectiveWalkMeters}m · 走路约 ${walkOnlyMinutes} 分钟`
+        : `${linesSummary} · 乘车 ${rideMinutes} 分钟 · 走路 ${walkOnlyMinutes} 分钟`;
 
     stops.push({
       order: i + 1,
@@ -388,14 +467,11 @@ export async function generateRoutePlan({
       transitMode,
       needsSubway: isTransit,
       transitDistanceMeters: seg.distanceMeters,
+      transitDetail,
       transitLabel,
-      transitAdvice:
-        poi.transitAdvice ||
-        (isTransit
-          ? `跨区约 ${distKm}km，懒人推荐直接坐地铁或打车，出站步行几分钟即达`
-          : `距离很近，直接步行即可到达，无需坐车`),
+      transitAdvice: transitDetail.howToRide,
       walkFromPrevMeters: effectiveWalkMeters,
-      walkFromPrevMinutes: effectiveMoveMinutes,
+      walkFromPrevMinutes: walkOnlyMinutes,
       walkFromPrevSteps: effectiveWalkSteps,
       venueExploreSteps: venueSteps,
       segmentTotalSteps: effectiveWalkSteps + venueSteps,

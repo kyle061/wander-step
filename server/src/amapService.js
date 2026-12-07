@@ -862,6 +862,144 @@ export async function getWalkingSegment(from, to, amapKey = '', strideCm = 72) {
   };
 }
 
+function cleanLineName(raw = '') {
+  const s = String(raw || '').trim();
+  const parenIdx = s.indexOf('(');
+  const base = parenIdx > 0 ? s.slice(0, parenIdx).trim() : s;
+  const fullParenIdx = base.indexOf('（');
+  return fullParenIdx > 0 ? base.slice(0, fullParenIdx).trim() : base;
+}
+
+function extractDirection(raw = '') {
+  const match = String(raw || '').match(/[（(]([^()（）]+)[）)]/);
+  if (!match) return '';
+  const inner = match[1];
+  const parts = inner.split(/--|->|—|至/);
+  return parts.length >= 2 ? `${parts[parts.length - 1].trim()}方向` : inner.trim();
+}
+
+/**
+ * Fetches real integrated public transit (subway/bus + walking) plan from AMap Web Service API,
+ * returning exact subway line numbers, boarding/transfer/exit instructions, ride minutes, and walk minutes.
+ */
+export async function getTransitSegment(from, to, city = '', amapKey = '', strideCm = 72) {
+  if (!amapKey) return null;
+  try {
+    const params = new URLSearchParams({
+      key: amapKey,
+      origin: `${from.lng},${from.lat}`,
+      destination: `${to.lng},${to.lat}`,
+      city: city || '全国',
+      strategy: '0',
+      nightflag: '0',
+    });
+    const url = `${AMAP_BASE}/direction/transit/integrated?${params.toString()}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    const res = await fetch(url, { signal: controller.signal });
+    clearTimeout(timer);
+    const data = await res.json();
+    const transits = data?.route?.transits;
+    if (data.status !== '1' || !Array.isArray(transits) || transits.length === 0) {
+      return null;
+    }
+
+    // Prefer a transit option that includes subway/metro lines when available
+    const preferred =
+      transits.find((t) =>
+        (t.segments || []).some((seg) =>
+          (seg.bus?.buslines || []).some((bl) => /地铁|轨道|轻轨|线/.test(bl.name || '') || bl.type === '地铁线路')
+        )
+      ) || transits[0];
+
+    const legs = [];
+    let rideSeconds = 0;
+    let walkMetersSum = 0;
+    let walkSecondsSum = 0;
+    let hasSubway = false;
+
+    for (const seg of preferred.segments || []) {
+      if (seg.walking) {
+        const wDist = parseInt(seg.walking.distance, 10) || 0;
+        const wDur = parseInt(seg.walking.duration, 10) || 0;
+        walkMetersSum += wDist;
+        walkSecondsSum += wDur;
+      }
+
+      const busline = seg.bus?.buslines?.[0];
+      if (busline && busline.name) {
+        const lineName = cleanLineName(busline.name);
+        const direction = extractDirection(busline.name);
+        const isMetro =
+          /地铁|轨道|轻轨/.test(busline.name) ||
+          /地铁/.test(busline.type || '');
+        if (isMetro) hasSubway = true;
+
+        const durSec = parseInt(busline.duration, 10) || 0;
+        rideSeconds += durSec;
+        const rideMinutes = Math.max(1, Math.round(durSec / 60));
+        const departureStop = busline.departure_stop?.name || '';
+        const arrivalStop = busline.arrival_stop?.name || '';
+        const entrance = seg.entrance?.name || '';
+        const exit = seg.exit?.name || '';
+        const stopCount = Math.max(1, (parseInt(busline.via_num, 10) || 0) + 1);
+
+        legs.push({
+          lineName,
+          direction,
+          departureStop,
+          arrivalStop,
+          entrance,
+          exit,
+          stopCount,
+          rideMinutes,
+          isMetro,
+        });
+      }
+    }
+
+    if (legs.length === 0) return null;
+
+    const totalWalkMeters = parseInt(preferred.walking_distance, 10) || walkMetersSum;
+    const walkMinutes = Math.max(
+      1,
+      walkSecondsSum > 0 ? Math.round(walkSecondsSum / 60) : Math.round(totalWalkMeters / 75)
+    );
+    const totalDurationSec = parseInt(preferred.duration, 10) || rideSeconds + walkSecondsSum;
+    const totalMinutes = Math.max(walkMinutes + 1, Math.round(totalDurationSec / 60));
+    const rideMinutes = Math.max(
+      1,
+      rideSeconds > 0 ? Math.round(rideSeconds / 60) : Math.max(1, totalMinutes - walkMinutes)
+    );
+
+    const lines = legs.map((l) => l.lineName);
+    const howToRide = legs
+      .map((l, idx) => {
+        const enterTxt = l.entrance ? `(${l.entrance}进)` : '';
+        const exitTxt = l.exit ? `(${l.exit}出)` : '';
+        const dirTxt = l.direction ? `[${l.direction}]` : '';
+        const prefix = idx === 0 ? '乘' : '换乘';
+        return `${l.departureStop}${enterTxt}${prefix}${l.lineName}${dirTxt}坐${l.stopCount}站(${l.rideMinutes}分)至${l.arrivalStop}${exitTxt}`;
+      })
+      .join(' → ');
+
+    return {
+      mode: hasSubway ? 'subway' : 'bus',
+      lines,
+      legs,
+      rideMinutes,
+      walkMinutes,
+      walkMeters: totalWalkMeters,
+      walkSteps: metersToSteps(totalWalkMeters, strideCm),
+      totalMinutes,
+      howToRide,
+      source: 'amap',
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function testAmapConnection(amapKey) {
   if (!amapKey) {
     return { ok: false, message: '尚未配置高德 Web 服务 Key' };

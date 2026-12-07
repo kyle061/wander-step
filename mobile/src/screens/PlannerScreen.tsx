@@ -257,42 +257,17 @@ export function PlannerScreen({
               <Text style={styles.adviceText}>{plan.paceAdvice}</Text>
             </View>
 
-            {/* Start / Background Active Route Control */}
+            {/* Start / Background Active Route Control (Minimal) */}
             {isThisPlanActive ? (
-              <View style={styles.activeRouteBox}>
-                <View style={styles.activeRouteTop}>
-                  <View style={styles.activeStatusLeft}>
-                    <View style={styles.activePulseDot} />
-                    <Text style={styles.activeStatusTitle}>行程已在后台挂起运行</Text>
-                  </View>
-                  <View style={styles.liveModeBadge}>
-                    <Text style={styles.liveModeBadgeText}>
-                      {activeSession?.liveMode === 'dynamic_island'
-                        ? '灵动岛展示中'
-                        : activeSession?.liveMode === 'ongoing_notification'
-                          ? '通知栏常驻展示'
-                          : '悬浮条展示中'}
-                    </Text>
-                  </View>
+              <View style={styles.activeRouteRow}>
+                <View style={styles.activeStatusLeft}>
+                  <View style={styles.activePulseDot} />
+                  <Text style={styles.activeStatusTitle}>
+                    {nextUncompletedStop ? `进行中 · 下一站 ${nextUncompletedStop.name}` : '已全部打卡完成'}
+                  </Text>
                 </View>
-
-                <Text style={styles.activeRouteSub}>
-                  {nextUncompletedStop
-                    ? `下一站：${nextUncompletedStop.name}${
-                        distanceToNextMeters !== null
-                          ? `（距 ${
-                              distanceToNextMeters >= 1000
-                                ? `${(distanceToNextMeters / 1000).toFixed(1)}km`
-                                : `${distanceToNextMeters}m`
-                            }）`
-                          : ''
-                      } · 到达 120m 内自动打卡`
-                    : '🎉 本条路线所有站点已全部打卡完成！'}
-                </Text>
-
-                <Pressable style={styles.stopRouteBtn} onPress={onStopRoute}>
-                  <Ionicons name="stop-circle-outline" size={16} color={theme.colors.danger} />
-                  <Text style={styles.stopRouteBtnText}>结束后台行程</Text>
+                <Pressable style={styles.stopRoutePill} onPress={onStopRoute}>
+                  <Text style={styles.stopRoutePillText}>结束</Text>
                 </Pressable>
               </View>
             ) : (
@@ -306,12 +281,7 @@ export function PlannerScreen({
                 ) : (
                   <>
                     <Ionicons name="play-circle" size={18} color="#fff" />
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.startRouteBtnTitle}>开启此路线（后台挂起 · 自动打卡）</Text>
-                      <Text style={styles.startRouteBtnSub}>
-                        支持灵动岛实时展示，无灵动岛自动以通知栏/悬浮条展示，到达景点自动打卡
-                      </Text>
-                    </View>
+                    <Text style={styles.startRouteBtnTitle}>开启此路线</Text>
                   </>
                 )}
               </Pressable>
@@ -332,24 +302,67 @@ export function PlannerScreen({
                   {/* Walking / Subway Transit Connector */}
                   <View style={styles.walkRow}>
                     <View style={[styles.walkLine, stop.needsSubway && styles.subwayLine]} />
-                    <View style={{ flex: 1, gap: 4 }}>
-                      <View style={[styles.walkChip, stop.needsSubway && styles.subwayChip]}>
-                        <Ionicons
-                          name={stop.needsSubway ? 'train-outline' : 'footsteps-outline'}
-                          size={13}
-                          color={stop.needsSubway ? theme.colors.blue : theme.colors.accent}
-                        />
-                        <Text style={[styles.walkChipText, stop.needsSubway && styles.subwayChipText]}>
-                          {stop.transitLabel ||
-                            `步行 ${stop.walkFromPrevMeters}m · ${stop.walkFromPrevMinutes} 分钟 · 约 ${stop.walkFromPrevSteps.toLocaleString()} 步`}
-                        </Text>
-                      </View>
-                      {stop.transitAdvice ? (
-                        <Text style={styles.transitAdviceText}>
-                          {stop.needsSubway ? '🚇 懒人乘车建议：' : '🚶 '}
-                          {stop.transitAdvice}
-                        </Text>
-                      ) : null}
+                    <View style={{ flex: 1, gap: 6 }}>
+                      {stop.needsSubway ? (
+                        <View style={styles.transitCard}>
+                          <View style={styles.transitTopRow}>
+                            {stop.transitDetail?.lines && stop.transitDetail.lines.length > 0 ? (
+                              stop.transitDetail.lines.map((line, lIdx) => (
+                                <View key={`${line}-${lIdx}`} style={styles.linePill}>
+                                  <Ionicons name="train-outline" size={12} color="#fff" />
+                                  <Text style={styles.linePillText}>{line}</Text>
+                                </View>
+                              ))
+                            ) : (
+                              <View style={styles.linePill}>
+                                <Ionicons name="train-outline" size={12} color="#fff" />
+                                <Text style={styles.linePillText}>地铁/公交</Text>
+                              </View>
+                            )}
+                          </View>
+
+                          <View style={styles.durationRow}>
+                            <View style={styles.durationChip}>
+                              <Ionicons name="subway-outline" size={12} color={theme.colors.blue} />
+                              <Text style={styles.durationChipText}>
+                                乘车约 {stop.transitDetail?.rideMinutes ?? Math.max(8, stop.walkFromPrevMinutes)} 分钟
+                              </Text>
+                            </View>
+                            <View style={styles.durationChipWalk}>
+                              <Ionicons name="walk-outline" size={12} color={theme.colors.accent} />
+                              <Text style={styles.durationChipWalkText}>
+                                走路约 {stop.transitDetail?.walkMinutes ?? stop.walkFromPrevMinutes} 分钟
+                                {stop.transitDetail?.walkMeters ? `（${stop.transitDetail.walkMeters}m）` : ''}
+                              </Text>
+                            </View>
+                          </View>
+
+                          {stop.transitDetail?.legs && stop.transitDetail.legs.length > 0 ? (
+                            <View style={styles.legList}>
+                              {stop.transitDetail.legs.map((leg, idx) => (
+                                <Text key={`${leg.lineName}-${idx}`} style={styles.legText}>
+                                  {idx === 0 ? '① ' : `${idx + 1}. `}
+                                  {leg.departureStop}
+                                  {leg.entrance ? `(${leg.entrance}进)` : ''} 乘 {leg.lineName}
+                                  {leg.direction ? ` [${leg.direction}]` : ''} 坐 {leg.stopCount} 站（约 {leg.rideMinutes} 分钟）→ {leg.arrivalStop}
+                                  {leg.exit ? `(${leg.exit}出)` : ''}
+                                </Text>
+                              ))}
+                            </View>
+                          ) : (
+                            <Text style={styles.transitAdviceText}>
+                              怎么乘坐：{stop.transitDetail?.howToRide || stop.transitAdvice}
+                            </Text>
+                          )}
+                        </View>
+                      ) : (
+                        <View style={styles.walkChip}>
+                          <Ionicons name="walk-outline" size={13} color={theme.colors.accent} />
+                          <Text style={styles.walkChipText}>
+                            走路约 {stop.transitDetail?.walkMinutes ?? stop.walkFromPrevMinutes} 分钟（{stop.walkFromPrevMeters}m · 无需乘车）
+                          </Text>
+                        </View>
+                      )}
                     </View>
                   </View>
 
@@ -550,46 +563,80 @@ const styles = StyleSheet.create({
   startRouteBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    justifyContent: 'center',
+    gap: 7,
     backgroundColor: theme.colors.spot,
     borderRadius: theme.radius.md,
     paddingHorizontal: 14,
-    paddingVertical: 12,
+    paddingVertical: 11,
   },
-  startRouteBtnTitle: { color: '#fff', fontSize: 13.5, fontWeight: '800' },
-  startRouteBtnSub: { color: 'rgba(255,255,255,0.88)', fontSize: 11, marginTop: 2, lineHeight: 15 },
-  activeRouteBox: {
+  startRouteBtnTitle: { color: '#fff', fontSize: 14, fontWeight: '800' },
+  activeRouteRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
     backgroundColor: theme.colors.spotSoft,
     borderRadius: theme.radius.md,
-    padding: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
     borderWidth: 1,
     borderColor: '#B8E2CB',
-    gap: 8,
   },
-  activeRouteTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
-  activeStatusLeft: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  activeStatusLeft: { flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1 },
   activePulseDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#16A34A' },
-  activeStatusTitle: { fontSize: 13, fontWeight: '800', color: theme.colors.spot },
-  liveModeBadge: {
+  activeStatusTitle: { fontSize: 13, fontWeight: '800', color: theme.colors.spot, flexShrink: 1 },
+  stopRoutePill: {
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: theme.radius.pill,
     backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+  },
+  stopRoutePillText: { fontSize: 12, fontWeight: '700', color: theme.colors.danger },
+  transitCard: {
+    backgroundColor: '#F3F7FE',
+    borderRadius: theme.radius.md,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: '#D6E4FF',
+    gap: 6,
+  },
+  transitTopRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
+  linePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: theme.colors.blue,
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: theme.radius.pill,
   },
-  liveModeBadgeText: { fontSize: 10.5, fontWeight: '700', color: theme.colors.spot },
-  activeRouteSub: { fontSize: 12, color: theme.colors.ink, lineHeight: 17, fontWeight: '600' },
-  stopRouteBtn: {
+  linePillText: { color: '#fff', fontSize: 11.5, fontWeight: '800' },
+  durationRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
+  durationChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
+    gap: 4,
     backgroundColor: '#fff',
-    borderWidth: 1,
-    borderColor: '#FECACA',
-    paddingVertical: 8,
-    borderRadius: theme.radius.sm,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
   },
-  stopRouteBtnText: { fontSize: 12.5, fontWeight: '700', color: theme.colors.danger },
+  durationChipText: { fontSize: 11.5, fontWeight: '700', color: theme.colors.blue },
+  durationChipWalk: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: theme.colors.accentSoft,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  durationChipWalkText: { fontSize: 11.5, fontWeight: '700', color: theme.colors.accent },
+  legList: { gap: 4 },
+  legText: { fontSize: 11.5, color: theme.colors.ink, lineHeight: 17, fontWeight: '600' },
   prevVisitedBadge: {
     flexDirection: 'row',
     alignItems: 'center',

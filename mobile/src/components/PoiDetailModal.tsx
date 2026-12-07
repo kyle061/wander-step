@@ -12,8 +12,9 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { Poi } from '../types';
+import { Poi, VisitedSpot } from '../types';
 import { fetchPoiDetail, PoiRichDetail } from '../services/api';
+import { formatVisitDateShort } from '../services/cloudSyncService';
 import { theme } from '../theme';
 import { openAmapNavigation } from './RouteMapCard';
 
@@ -21,13 +22,23 @@ interface Props {
   poi: Poi | null;
   city: string;
   isSelected: boolean;
+  visitedRecord: VisitedSpot | null;
   onClose: () => void;
   onToggleSelect: (id: string) => void;
+  onToggleVisited: (poi: Poi) => void;
 }
 
 const SCREEN_WIDTH = Dimensions.get('window').width;
 
-export function PoiDetailModal({ poi, city, isSelected, onClose, onToggleSelect }: Props) {
+export function PoiDetailModal({
+  poi,
+  city,
+  isSelected,
+  visitedRecord,
+  onClose,
+  onToggleSelect,
+  onToggleVisited,
+}: Props) {
   const [detail, setDetail] = useState<PoiRichDetail | null>(null);
   const [loading, setLoading] = useState(false);
   const [photoIndex, setPhotoIndex] = useState(0);
@@ -124,6 +135,17 @@ export function PoiDetailModal({ poi, city, isSelected, onClose, onToggleSelect 
           <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
             {/* Title & Rating */}
             <Text style={styles.title}>{poi.name}</Text>
+
+            {visitedRecord ? (
+              <View style={styles.visitedBanner}>
+                <Ionicons name="checkmark-circle" size={16} color={theme.colors.spot} />
+                <Text style={styles.visitedBannerText}>
+                  你已去过这里 · {formatVisitDateShort(visitedRecord.lastVisitedAt)}
+                  {visitedRecord.visitCount > 1 ? `（共去过 ${visitedRecord.visitCount} 次）` : ''}
+                  {visitedRecord.source === 'auto' ? ' · 到达自动打卡' : ''}
+                </Text>
+              </View>
+            ) : null}
 
             <View style={styles.metaRow}>
               <View style={styles.ratingChip}>
@@ -235,6 +257,20 @@ export function PoiDetailModal({ poi, city, isSelected, onClose, onToggleSelect 
             {/* Clean In-App Primary Actions */}
             <View style={styles.footerActions}>
               <Pressable
+                style={[styles.visitedBtn, visitedRecord && styles.visitedBtnActive]}
+                onPress={() => onToggleVisited(poi)}
+              >
+                <Ionicons
+                  name={visitedRecord ? 'checkmark-done' : 'flag-outline'}
+                  size={16}
+                  color={visitedRecord ? '#fff' : theme.colors.spot}
+                />
+                <Text style={[styles.visitedBtnText, visitedRecord && styles.visitedBtnTextActive]}>
+                  {visitedRecord ? '已去过' : '标记去过'}
+                </Text>
+              </Pressable>
+
+              <Pressable
                 style={[styles.planBtn, isSelected && styles.planBtnActive]}
                 onPress={() => onToggleSelect(poi.id)}
               >
@@ -244,7 +280,7 @@ export function PoiDetailModal({ poi, city, isSelected, onClose, onToggleSelect 
                   color={isSelected ? '#fff' : theme.colors.accent}
                 />
                 <Text style={[styles.planBtnText, isSelected && styles.planBtnTextActive]}>
-                  {isSelected ? '已加入行程' : '加入行程'}
+                  {isSelected ? '已加入' : '加入行程'}
                 </Text>
               </Pressable>
 
@@ -253,7 +289,7 @@ export function PoiDetailModal({ poi, city, isSelected, onClose, onToggleSelect 
                 onPress={() => openAmapNavigation(poi.lat, poi.lng, poi.name)}
               >
                 <Ionicons name="navigate" size={16} color="#fff" />
-                <Text style={styles.amapBtnText}>高德步行导航</Text>
+                <Text style={styles.amapBtnText}>导航</Text>
               </Pressable>
             </View>
           </ScrollView>
@@ -314,6 +350,21 @@ const styles = StyleSheet.create({
   counterText: { color: '#fff', fontSize: 11, fontWeight: '700' },
   content: { padding: 18, paddingBottom: 34, gap: 13 },
   title: { fontSize: 20, fontWeight: '800', color: theme.colors.ink },
+  visitedBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: theme.colors.spotSoft,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: theme.radius.sm,
+  },
+  visitedBannerText: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: theme.colors.spot,
+  },
   metaRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
   ratingChip: {
     flexDirection: 'row',
@@ -376,13 +427,26 @@ const styles = StyleSheet.create({
   },
   infoLine: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
   infoText: { flex: 1, fontSize: 13, color: theme.colors.inkSecondary, lineHeight: 19 },
-  footerActions: { flexDirection: 'row', gap: 10, marginTop: 4 },
-  amapBtn: {
-    flex: 1,
+  footerActions: { flexDirection: 'row', gap: 8, marginTop: 4 },
+  visitedBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
+    gap: 5,
+    backgroundColor: theme.colors.spotSoft,
+    paddingHorizontal: 12,
+    paddingVertical: 13,
+    borderRadius: theme.radius.md,
+  },
+  visitedBtnActive: { backgroundColor: theme.colors.spot },
+  visitedBtnText: { color: theme.colors.spot, fontSize: 13, fontWeight: '700' },
+  visitedBtnTextActive: { color: '#fff' },
+  amapBtn: {
+    paddingHorizontal: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
     backgroundColor: theme.colors.ink,
     paddingVertical: 13,
     borderRadius: theme.radius.md,

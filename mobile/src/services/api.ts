@@ -1,19 +1,25 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Platform } from 'react-native';
-import { ClientConfig, IntensityMode, Poi, RoutePlan } from '../types';
+import {
+  ActiveRouteSession,
+  ClientConfig,
+  CloudSyncState,
+  DailyStepRecord,
+  IntensityMode,
+  Poi,
+  RoutePlan,
+  VisitedSpot,
+} from '../types';
 
 const STORAGE_SERVER_URL = '@wander_step:server_url';
+
+const DEFAULT_CLOUD_SERVER_URL = 'http://177.0.143.62:3001';
 
 function getDefaultServerUrl() {
   const envUrl = process.env.EXPO_PUBLIC_API_URL;
   if (envUrl && envUrl.startsWith('http')) {
     return envUrl.replace(/\/+$/, '');
   }
-  if (Platform.OS === 'android') {
-    // Android emulator loopback to host machine
-    return 'http://10.0.2.2:3001';
-  }
-  return 'http://localhost:3001';
+  return DEFAULT_CLOUD_SERVER_URL;
 }
 
 export async function getServerUrl(): Promise<string> {
@@ -146,4 +152,35 @@ export async function syncStepsToServer(body: {
     method: 'POST',
     body: JSON.stringify(body),
   });
+}
+
+export async function fetchCloudSyncState(deviceId: string): Promise<{ state: CloudSyncState }> {
+  const q = new URLSearchParams({ deviceId });
+  return apiFetch(`/api/sync/state?${q.toString()}`);
+}
+
+export async function uploadCloudSyncPayload(body: {
+  deviceId: string;
+  strideCm: number;
+  dailySteps?: Record<string, DailyStepRecord> | DailyStepRecord[];
+  visitedSpots?: VisitedSpot[];
+  removedVisitedKeys?: string[];
+  savedPlans?: RoutePlan[];
+  activeSession?: ActiveRouteSession | null;
+  activeSessionUpdatedAt?: string;
+  syncTrigger?: 'realtime' | 'background_idle' | 'daily_dawn';
+}): Promise<{ state: CloudSyncState; syncedAt: string }> {
+  return apiFetch('/api/sync/upload', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export async function fetchVisitedSpotsByCity(
+  deviceId: string,
+  city?: string
+): Promise<{ visits: VisitedSpot[] }> {
+  const q = new URLSearchParams({ deviceId });
+  if (city && city.trim()) q.set('city', city.trim());
+  return apiFetch(`/api/visits?${q.toString()}`);
 }

@@ -1,0 +1,138 @@
+name: Auto Deploy WanderStep
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      build_android_apk:
+        description: "Also trigger EAS Android preview APK build"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+jobs:
+  deploy-server:
+    name: Deploy Backend & PostgreSQL to 177.0.143.62
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify server syntax & database layer
+        run: |
+          npm --prefix server ci
+          node --check server/src/index.js server/src/db.js server/src/syncService.js server/src/stepService.js server/src/configStore.js
+
+      - name: Deploy to 177.0.143.62 via SSH + Docker Compose
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST || '177.0.143.62' }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER || 'root' }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT || '22' }}
+          DEPLOY_DIR: ${{ secrets.DEPLOY_DIR || '/opt/wander-step' }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+        run: |
+          if [ -z "$DEPLOY_SSH_KEY" ]; then
+            echo "ERROR: Missing GitHub Secret DEPLOY_SSH_KEY. Configure DEPLOY_SSH_KEY in repo Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$DEPLOY_PORT" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+
+          # Ensure target directory & persistent data folders exist before rsync
+          ssh -i ~/.ssh/deploy_key -p "$DEPLOY_PORT" "${DEPLOY_USER}@${DEPLOY_HOST}" \
+            "mkdir -p $(printf '%q' "$DEPLOY_DIR/data/pgdata") $(printf '%q' "$DEPLOY_DIR/data/server")"
+
+          # Sync repository files to remote server without overwriting persistent ./data or .env
+          rsync -az --delete \
+            --exclude='.git' \
+            --exclude='node_modules' \
+            --exclude='mobile/node_modules' \
+            --exclude='server/node_modules' \
+            --exclude='mobile/android' \
+            --exclude='mobile/ios' \
+            --exclude='data' \
+            --exclude='.env' \
+            -e "ssh -i ~/.ssh/deploy_key -p $DEPLOY_PORT -o StrictHostKeyChecking=yes" \
+            ./ "${DEPLOY_USER}@${DEPLOY_HOST}:${DEPLOY_DIR}/"
+
+          # Ensure .env exists, rebuild & restart containers with persistent Postgres volume, then verify /api/health
+          ssh -i ~/.ssh/deploy_key -p "$DEPLOY_PORT" "${DEPLOY_USER}@${DEPLOY_HOST}" \
+            "DEPLOY_DIR=$(printf '%q' "$DEPLOY_DIR") POSTGRES_PASSWORD=$(printf '%q' "$POSTGRES_PASSWORD") ADMIN_PASSWORD=$(printf '%q' "$ADMIN_PASSWORD") bash -s" <<'REMOTE_EOF'
+          set -euo pipefail
+          cd "${DEPLOY_DIR:-/opt/wander-step}"
+          mkdir -p data/pgdata data/server
+
+          if [ ! -f .env ]; then
+            PG_PASS="${POSTGRES_PASSWORD:-$(openssl rand -hex 16)}"
+            cat > .env <<ENVFILE
+          PORT=3001
+          POSTGRES_DB=wanderstep
+          POSTGRES_USER=wanderstep
+          POSTGRES_PASSWORD=${PG_PASS}
+          ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
+          ENVFILE
+            chmod 600 .env
+          fi
+
+          if docker compose version >/dev/null 2>&1; then
+            COMPOSE_CMD="docker compose"
+          elif command -v docker-compose >/dev/null 2>&1; then
+            COMPOSE_CMD="docker-compose"
+          else
+            echo "❌ Neither 'docker compose' nor 'docker-compose' is installed on ${DEPLOY_HOST}"
+            exit 1
+          fi
+
+          $COMPOSE_CMD up -d --build --remove-orphans
+
+          echo "Waiting for WanderStep API & PostgreSQL health check..."
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3001/api/health | grep -q '"dbConnected":true'; then
+              echo "✅ Deployment healthy:"
+              curl -fsS http://127.0.0.1:3001/api/health
+              echo ""
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "❌ Health check timed out. Recent logs:"
+          $COMPOSE_CMD logs --tail=60 server
+          exit 1
+          REMOTE_EOF
+
+  eas-android-build:
+    name: Auto Trigger EAS Android Preview Build
+    runs-on: ubuntu-latest
+    needs: deploy-server
+    if: ${{ github.event.inputs.build_android_apk == 'true' || contains(github.event.head_commit.message, '[build-apk]') }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Expo & EAS CLI
+        uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+
+      - name: Install mobile dependencies & trigger EAS build
+        working-directory: mobile
+        run: |
+          npm ci
+          eas build --platform android --profile preview --non-interactive --no-wait

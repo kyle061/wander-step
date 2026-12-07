@@ -5,14 +5,22 @@ import { fileURLToPath } from 'url';
 import {
   appendLog,
   getPublicAdminConfig,
+  initConfigStore,
   loadConfig,
   readLogs,
   saveConfig,
 } from './configStore.js';
+import { getDbStats, initDatabase } from './db.js';
 import { fetchNearbyPois, geocodeDestination, testAmapConnection } from './amapService.js';
 import { getPoiRichDetail } from './poiDetailService.js';
 import { generateRoutePlan, testAiConnection } from './aiPlannerService.js';
 import { getDailySteps, syncDailySteps } from './stepService.js';
+import {
+  checkVisitedSpot,
+  getCloudSyncState,
+  listVisitedSpots,
+  uploadCloudSync,
+} from './syncService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -48,17 +56,30 @@ function requireAdminAuth(req, res, next) {
   return next();
 }
 
-// Health check
-app.get('/api/health', (_req, res) => {
-  const cfg = loadConfig();
-  res.json({
-    ok: true,
-    service: 'wander-step-server',
-    aiConfigured: Boolean(cfg.ai.apiKey),
-    amapConfigured: Boolean(cfg.amap.webServiceKey),
-    adminProtected: Boolean(ADMIN_PASSWORD),
-    timestamp: new Date().toISOString(),
-  });
+// Health check (includes database connectivity & persistent record counts)
+app.get('/api/health', async (_req, res) => {
+  try {
+    const cfg = loadConfig();
+    const dbStats = await getDbStats();
+    res.json({
+      ok: true,
+      service: 'wander-step-server',
+      database: dbStats.database,
+      dbConnected: dbStats.connected,
+      stats: {
+        devices: dbStats.devices,
+        visitedSpots: dbStats.visitedSpots,
+        dailyStepRecords: dbStats.dailyStepRecords,
+        savedPlans: dbStats.savedPlans,
+      },
+      aiConfigured: Boolean(cfg.ai.apiKey),
+      amapConfigured: Boolean(cfg.amap.webServiceKey),
+      adminProtected: Boolean(ADMIN_PASSWORD),
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
 });
 
 // ========================
@@ -72,9 +93,9 @@ app.get('/api/admin/config', (_req, res) => {
   });
 });
 
-app.put('/api/admin/config', (req, res) => {
+app.put('/api/admin/config', async (req, res) => {
   try {
-    saveConfig(req.body || {});
+    await saveConfig(req.body || {});
     appendLog({
       type: 'config_update',
       status: 'ok',
@@ -123,8 +144,9 @@ app.post('/api/admin/test-amap', async (req, res) => {
   res.json(result);
 });
 
-app.get('/api/admin/logs', (_req, res) => {
-  res.json({ ok: true, logs: readLogs() });
+app.get('/api/admin/logs', async (_req, res) => {
+  const logs = await readLogs();
+  res.json({ ok: true, logs });
 });
 
 // ========================
@@ -288,19 +310,98 @@ app.post('/api/plan', async (req, res) => {
   }
 });
 
-// Step Tracking & Remaining Steps Sync
-app.get('/api/steps/summary', (req, res) => {
-  const deviceId = String(req.query.deviceId || 'default');
-  res.json({ ok: true, summary: getDailySteps(deviceId) });
+// Step Tracking & Remaining Steps Sync (Database-backed)
+app.get('/api/steps/summary', async (req, res) => {
+  try {
+    const deviceId = String(req.query.deviceId || 'default');
+    const summary = await getDailySteps(deviceId);
+    res.json({ ok: true, summary });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
 });
 
-app.post('/api/steps/sync', (req, res) => {
-  const summary = syncDailySteps(req.body || {});
-  res.json({ ok: true, summary });
+app.post('/api/steps/sync', async (req, res) => {
+  try {
+    const summary = await syncDailySteps(req.body || {});
+    res.json({ ok: true, summary });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
 });
 
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`\n🚀 步履寻味 (WanderStep) 后端服务已启动`);
-  console.log(`   - 管理后台: http://localhost:${PORT}/admin`);
-  console.log(`   - API 地址: http://localhost:${PORT}/api/health\n`);
+// Cloud Auto-Sync (Database-backed: Daily Steps, Visited Footprints, Saved Routes, Active Session)
+app.get('/api/sync/state', async (req, res) => {
+  try {
+    const deviceId = String(req.query.deviceId || 'default');
+    const state = await getCloudSyncState(deviceId);
+    res.json({ ok: true, state });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/sync/upload', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const state = await uploadCloudSync(body);
+    const triggerLabel =
+      body.syncTrigger === 'daily_dawn'
+        ? '凌晨定时自动同步'
+        : body.syncTrigger === 'background_idle'
+          ? '后台空闲自动同步'
+          : '自动云端同步';
+    appendLog({
+      type: 'cloud_sync',
+      status: 'ok',
+      summary: `[${triggerLabel}] 设备 ${state.deviceId} · 足迹 ${state.visitedSpots.length} 处 · 路线 ${state.savedPlans.length} 条`,
+    });
+    res.json({ ok: true, state, syncedAt: state.lastSyncedAt });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.get('/api/visits', async (req, res) => {
+  try {
+    const deviceId = String(req.query.deviceId || 'default');
+    const city = typeof req.query.city === 'string' ? req.query.city.trim() : '';
+    const visits = await listVisitedSpots(deviceId, city);
+    res.json({ ok: true, visits });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.get('/api/visits/check', async (req, res) => {
+  try {
+    const deviceId = String(req.query.deviceId || 'default');
+    const match = await checkVisitedSpot(deviceId, {
+      poiId: typeof req.query.poiId === 'string' ? req.query.poiId : '',
+      name: typeof req.query.name === 'string' ? req.query.name : '',
+      city: typeof req.query.city === 'string' ? req.query.city : '',
+      lat: Number(req.query.lat || 0),
+      lng: Number(req.query.lng || 0),
+    });
+    res.json({ ok: true, visited: Boolean(match), record: match });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+async function startServer() {
+  const dbInfo = await initDatabase();
+  await initConfigStore();
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`\n🚀 步履寻味 (WanderStep) 后端服务已启动`);
+    console.log(`   - 数据库引擎: ${dbInfo.type.toUpperCase()}${dbInfo.sqlitePath ? ` (${dbInfo.sqlitePath})` : ''}`);
+    console.log(`   - 管理后台: http://localhost:${PORT}/admin`);
+    console.log(`   - API 地址: http://localhost:${PORT}/api/health\n`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('❌ 启动后端服务失败:', err);
+  process.exit(1);
 });

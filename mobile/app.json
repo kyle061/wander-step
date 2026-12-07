@@ -27,7 +27,15 @@
           "en"
         ],
         "NSLocationWhenInUseUsageDescription": "步履寻味需要使用您的当前位置，为您推荐附近的必吃榜美食与热门景点，并规划顺路的步行行程。",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "步履寻味需要在后台持续获取您的位置，以便在开启已规划路线后保持后台运行、到达景点时自动打卡，并在灵动岛或通知栏展示行程进度。",
+        "NSLocationAlwaysUsageDescription": "步履寻味需要在后台获取您的位置，以便行程后台运行与到达景点自动打卡。",
         "NSMotionUsageDescription": "步履寻味需要读取您的运动与健身步数，以统计今日已走步数并估算当前路线还需步行多少步。",
+        "UIBackgroundModes": [
+          "location",
+          "fetch"
+        ],
+        "NSSupportsLiveActivities": true,
+        "NSSupportsLiveActivitiesFrequentUpdates": true,
         "LSApplicationQueriesSchemes": [
           "iosamap",
           "baidumap"
@@ -66,7 +74,7 @@
     },
     "android": {
       "package": "com.wanderstep.app",
-      "versionCode": 1,
+      "versionCode": 2,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#C85A32"
@@ -74,9 +82,19 @@
       "permissions": [
         "ACCESS_COARSE_LOCATION",
         "ACCESS_FINE_LOCATION",
+        "ACCESS_BACKGROUND_LOCATION",
         "ACTIVITY_RECOGNITION",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_LOCATION",
+        "POST_NOTIFICATIONS",
+        "RECEIVE_BOOT_COMPLETED",
+        "WAKE_LOCK",
         "android.permission.ACCESS_COARSE_LOCATION",
-        "android.permission.ACCESS_FINE_LOCATION"
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_BACKGROUND_LOCATION",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_LOCATION",
+        "android.permission.POST_NOTIFICATIONS"
       ]
     },
     "web": {
@@ -86,7 +104,18 @@
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "步履寻味需要使用您的位置，以推荐附近必吃榜美食和景点并规划步行路线。"
+          "locationWhenInUsePermission": "步履寻味需要使用您的位置，以推荐附近必吃榜美食和景点并规划步行路线。",
+          "locationAlwaysAndWhenInUsePermission": "步履寻味需要在后台获取您的位置，以在开启路线后保持后台运行并支持到达景点自动打卡。",
+          "locationAlwaysPermission": "步履寻味需要在后台获取您的位置，以支持路线后台挂起和到达自动打卡。",
+          "isIosBackgroundLocationEnabled": true,
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "color": "#C85A32"
         }
       ],
       "expo-asset",

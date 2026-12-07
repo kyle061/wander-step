@@ -1,12 +1,12 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { execute, query, queryOne } from './db.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DATA_DIR = path.resolve(__dirname, '../data');
-const CONFIG_PATH = path.join(DATA_DIR, 'config.json');
-const LOGS_PATH = path.join(DATA_DIR, 'logs.json');
+const LEGACY_CONFIG_PATH = path.join(DATA_DIR, 'config.json');
 
 export const AI_PRESETS = {
   deepseek: {
@@ -53,7 +53,7 @@ const DEFAULT_CONFIG = {
   },
   planner: {
     defaultStrideCm: 72,
-    walkingSpeedMpm: 75, // meters per minute
+    walkingSpeedMpm: 75,
     intensityProfiles: {
       high: {
         label: '特种兵高强度',
@@ -88,11 +88,7 @@ const DEFAULT_CONFIG = {
   updatedAt: null,
 };
 
-function ensureDataDir() {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-}
+let cachedConfig = structuredClone(DEFAULT_CONFIG);
 
 function deepMerge(target, source) {
   const result = { ...target };
@@ -118,47 +114,89 @@ export function maskSecret(secret) {
   return `${secret.slice(0, 4)}${'*'.repeat(Math.min(16, secret.length - 8))}${secret.slice(-4)}`;
 }
 
-export function loadConfig() {
-  ensureDataDir();
-  if (!fs.existsSync(CONFIG_PATH)) {
-    fs.writeFileSync(CONFIG_PATH, JSON.stringify(DEFAULT_CONFIG, null, 2), 'utf-8');
-    return structuredClone(DEFAULT_CONFIG);
+export async function initConfigStore() {
+  const row = await queryOne('SELECT config_json FROM app_config WHERE id = 1');
+  if (row?.config_json) {
+    try {
+      cachedConfig = deepMerge(DEFAULT_CONFIG, JSON.parse(row.config_json));
+      return cachedConfig;
+    } catch {
+      cachedConfig = structuredClone(DEFAULT_CONFIG);
+    }
   }
-  try {
-    const raw = fs.readFileSync(CONFIG_PATH, 'utf-8');
-    const parsed = JSON.parse(raw);
-    return deepMerge(DEFAULT_CONFIG, parsed);
-  } catch {
-    return structuredClone(DEFAULT_CONFIG);
+
+  // Auto-migrate legacy config.json into the database on first boot
+  if (fs.existsSync(LEGACY_CONFIG_PATH)) {
+    try {
+      const legacy = JSON.parse(fs.readFileSync(LEGACY_CONFIG_PATH, 'utf-8'));
+      cachedConfig = deepMerge(DEFAULT_CONFIG, legacy);
+    } catch {
+      cachedConfig = structuredClone(DEFAULT_CONFIG);
+    }
   }
+
+  const nowIso = new Date().toISOString();
+  await execute(
+    `INSERT INTO app_config (id, config_json, updated_at)
+     VALUES (1, $1, $2)
+     ON CONFLICT (id) DO UPDATE SET
+       config_json = EXCLUDED.config_json,
+       updated_at = EXCLUDED.updated_at`,
+    [JSON.stringify(cachedConfig), nowIso]
+  );
+
+  return cachedConfig;
 }
 
-export function saveConfig(partial) {
-  ensureDataDir();
-  const current = loadConfig();
+export function loadConfig() {
+  return structuredClone(cachedConfig);
+}
 
-  // Preserve existing secrets if client sends masked value or empty string when not clearing
+export async function saveConfig(partial) {
+  const current = loadConfig();
   const next = deepMerge(current, partial);
 
   if (partial?.ai) {
-    if (partial.ai.apiKey === undefined || (typeof partial.ai.apiKey === 'string' && partial.ai.apiKey.includes('****'))) {
+    if (
+      partial.ai.apiKey === undefined ||
+      (typeof partial.ai.apiKey === 'string' && partial.ai.apiKey.includes('****'))
+    ) {
       next.ai.apiKey = current.ai.apiKey;
     }
   }
   if (partial?.amap) {
-    if (partial.amap.webServiceKey === undefined || (typeof partial.amap.webServiceKey === 'string' && partial.amap.webServiceKey.includes('****'))) {
+    if (
+      partial.amap.webServiceKey === undefined ||
+      (typeof partial.amap.webServiceKey === 'string' && partial.amap.webServiceKey.includes('****'))
+    ) {
       next.amap.webServiceKey = current.amap.webServiceKey;
     }
-    if (partial.amap.jsApiKey === undefined || (typeof partial.amap.jsApiKey === 'string' && partial.amap.jsApiKey.includes('****'))) {
+    if (
+      partial.amap.jsApiKey === undefined ||
+      (typeof partial.amap.jsApiKey === 'string' && partial.amap.jsApiKey.includes('****'))
+    ) {
       next.amap.jsApiKey = current.amap.jsApiKey;
     }
-    if (partial.amap.jsSecurityCode === undefined || (typeof partial.amap.jsSecurityCode === 'string' && partial.amap.jsSecurityCode.includes('****'))) {
+    if (
+      partial.amap.jsSecurityCode === undefined ||
+      (typeof partial.amap.jsSecurityCode === 'string' && partial.amap.jsSecurityCode.includes('****'))
+    ) {
       next.amap.jsSecurityCode = current.amap.jsSecurityCode;
     }
   }
 
   next.updatedAt = new Date().toISOString();
-  fs.writeFileSync(CONFIG_PATH, JSON.stringify(next, null, 2), 'utf-8');
+  cachedConfig = next;
+
+  await execute(
+    `INSERT INTO app_config (id, config_json, updated_at)
+     VALUES (1, $1, $2)
+     ON CONFLICT (id) DO UPDATE SET
+       config_json = EXCLUDED.config_json,
+       updated_at = EXCLUDED.updated_at`,
+    [JSON.stringify(next), next.updatedAt]
+  );
+
   return next;
 }
 
@@ -190,32 +228,34 @@ export function getPublicAdminConfig() {
 }
 
 export function appendLog(entry) {
-  ensureDataDir();
-  let logs = [];
-  try {
-    if (fs.existsSync(LOGS_PATH)) {
-      logs = JSON.parse(fs.readFileSync(LOGS_PATH, 'utf-8'));
-    }
-  } catch {
-    logs = [];
-  }
-  logs.unshift({
-    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    timestamp: new Date().toISOString(),
-    ...entry,
-  });
-  logs = logs.slice(0, 60);
-  fs.writeFileSync(LOGS_PATH, JSON.stringify(logs, null, 2), 'utf-8');
+  const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const createdAt = new Date().toISOString();
+  execute(
+    `INSERT INTO system_logs (id, type, status, summary, created_at)
+     VALUES ($1, $2, $3, $4, $5)`,
+    [
+      id,
+      String(entry?.type || ''),
+      String(entry?.status || 'ok'),
+      String(entry?.summary || ''),
+      createdAt,
+    ]
+  ).catch(() => {});
 }
 
-export function readLogs() {
-  ensureDataDir();
+export async function readLogs() {
   try {
-    if (fs.existsSync(LOGS_PATH)) {
-      return JSON.parse(fs.readFileSync(LOGS_PATH, 'utf-8'));
-    }
+    const rows = await query(
+      'SELECT id, type, status, summary, created_at FROM system_logs ORDER BY created_at DESC LIMIT 60'
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      type: r.type,
+      status: r.status,
+      summary: r.summary,
+      timestamp: r.created_at,
+    }));
   } catch {
     return [];
   }
-  return [];
 }

@@ -1,0 +1,243 @@
+import { NativeModules, Platform } from 'react-native';
+import * as Notifications from 'expo-notifications';
+import { ActiveRouteSession, LiveDisplayMode, PlanStop } from '../types';
+
+const CHANNEL_LIVE_ROUTE = 'wanderstep-live-route';
+const CHANNEL_AUTO_CHECKIN = 'wanderstep-auto-checkin';
+const LIVE_NOTIFICATION_ID = 'wanderstep-active-route-live';
+
+interface NativeLiveActivityBridge {
+  isSupported?: () => boolean | Promise<boolean>;
+  startActivity?: (payload: Record<string, any>) => Promise<string | void>;
+  updateActivity?: (payload: Record<string, any>) => Promise<void>;
+  endActivity?: () => Promise<void>;
+}
+
+function getNativeDynamicIslandBridge(): NativeLiveActivityBridge | null {
+  if (Platform.OS !== 'ios') return null;
+  const candidate =
+    (NativeModules as any).WanderStepLiveActivity ||
+    (NativeModules as any).LiveActivityModule ||
+    null;
+  if (candidate && typeof candidate.startActivity === 'function') {
+    return candidate as NativeLiveActivityBridge;
+  }
+  return null;
+}
+
+let notificationsInitialized = false;
+
+export async function initNotifications(): Promise<void> {
+  if (Platform.OS === 'web' || notificationsInitialized) return;
+  notificationsInitialized = true;
+
+  Notifications.setNotificationHandler({
+    handleNotification: async (notification) => {
+      const data = notification.request.content.data as Record<string, any> | undefined;
+      const isOngoingLive = data?.type === 'live_route_status';
+      return {
+        shouldShowAlert: !isOngoingLive,
+        shouldPlaySound: !isOngoingLive,
+        shouldSetBadge: false,
+      };
+    },
+  });
+
+  if (Platform.OS === 'android') {
+    try {
+      await Notifications.setNotificationChannelAsync(CHANNEL_LIVE_ROUTE, {
+        name: '行程实时进度（后台挂起）',
+        importance: Notifications.AndroidImportance.LOW,
+        vibrationPattern: [0],
+        enableVibrate: false,
+        lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+        bypassDnd: false,
+      });
+      await Notifications.setNotificationChannelAsync(CHANNEL_AUTO_CHECKIN, {
+        name: '到达景点自动打卡提醒',
+        importance: Notifications.AndroidImportance.HIGH,
+        vibrationPattern: [0, 180, 120, 180],
+        enableVibrate: true,
+        lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+      });
+    } catch {
+      // ignore channel setup failures
+    }
+  }
+}
+
+export async function requestNotificationPermission(): Promise<boolean> {
+  if (Platform.OS === 'web') return false;
+  try {
+    await initNotifications();
+    const current = await Notifications.getPermissionsAsync();
+    if (current.status === 'granted') return true;
+    const req = await Notifications.requestPermissionsAsync();
+    return req.status === 'granted';
+  } catch {
+    return false;
+  }
+}
+
+export async function isDynamicIslandSupported(): Promise<boolean> {
+  const bridge = getNativeDynamicIslandBridge();
+  if (!bridge) return false;
+  try {
+    if (typeof bridge.isSupported === 'function') {
+      return Boolean(await bridge.isSupported());
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function formatDistanceText(meters: number | null): string {
+  if (meters === null || !Number.isFinite(meters)) return '';
+  if (meters >= 1000) return `${(meters / 1000).toFixed(1)}km`;
+  return `${Math.max(1, Math.round(meters))}m`;
+}
+
+export async function startOrUpdateLiveRouteDisplay(params: {
+  session: ActiveRouteSession;
+  nextStop: PlanStop | null;
+  distanceToNextMeters: number | null;
+  currentSteps: number;
+  isInitialStart?: boolean;
+}): Promise<LiveDisplayMode> {
+  const { session, nextStop, distanceToNextMeters, currentSteps, isInitialStart } = params;
+  const totalCount = session.plan.stops.length;
+  const completedCount = session.completedStopIds.length;
+  const distStr = formatDistanceText(distanceToNextMeters);
+
+  const title = nextStop
+    ? `步履寻味 · 下一站：${nextStop.name}`
+    : `步履寻味 · 行程已全部打卡 (${completedCount}/${totalCount})`;
+  const body = nextStop
+    ? `${distStr ? `距目标 ${distStr} · ` : ''}已打卡 ${completedCount}/${totalCount} 站 · 今日 ${currentSteps.toLocaleString()} 步`
+    : `${session.plan.title} 已全部完成 · 今日 ${currentSteps.toLocaleString()} 步`;
+
+  // 1. Prefer native iOS Dynamic Island / Live Activity when supported
+  const bridge = getNativeDynamicIslandBridge();
+  if (bridge && (await isDynamicIslandSupported())) {
+    const payload = {
+      planId: session.planId,
+      routeTitle: session.plan.title,
+      city: session.plan.city,
+      nextStopName: nextStop?.name || '全部完成',
+      nextStopCategory: nextStop?.category || 'attraction',
+      distanceMeters: distanceToNextMeters ?? -1,
+      distanceText: distStr || '计算中',
+      completedCount,
+      totalCount,
+      currentSteps,
+      allDone: !nextStop,
+    };
+    try {
+      if (isInitialStart && bridge.startActivity) {
+        await bridge.startActivity(payload);
+      } else if (bridge.updateActivity) {
+        await bridge.updateActivity(payload);
+      } else if (bridge.startActivity) {
+        await bridge.startActivity(payload);
+      }
+      return 'dynamic_island';
+    } catch {
+      // Fall through to standard ongoing notification / banner
+    }
+  }
+
+  // 2. Fallback: persistent ongoing system notification (Android status bar / lock screen / Fluid Cloud)
+  if (Platform.OS !== 'web') {
+    try {
+      await initNotifications();
+      const perm = await Notifications.getPermissionsAsync();
+      if (perm.status === 'granted') {
+        await Notifications.scheduleNotificationAsync({
+          identifier: LIVE_NOTIFICATION_ID,
+          content: {
+            title,
+            body,
+            sticky: Platform.OS === 'android',
+            autoDismiss: false,
+            sound: false,
+            priority: Notifications.AndroidNotificationPriority.LOW,
+            data: {
+              type: 'live_route_status',
+              planId: session.planId,
+              stopId: nextStop?.id || null,
+            },
+          },
+          trigger:
+            Platform.OS === 'android'
+              ? { channelId: CHANNEL_LIVE_ROUTE }
+              : null,
+        });
+        return 'ongoing_notification';
+      }
+    } catch {
+      // ignore and fall back to in-app normal banner
+    }
+  }
+
+  return 'banner';
+}
+
+export async function stopLiveRouteDisplay(): Promise<void> {
+  const bridge = getNativeDynamicIslandBridge();
+  if (bridge?.endActivity) {
+    try {
+      await bridge.endActivity();
+    } catch {
+      // ignore
+    }
+  }
+
+  if (Platform.OS !== 'web') {
+    try {
+      await Notifications.dismissNotificationAsync(LIVE_NOTIFICATION_ID);
+      await Notifications.cancelScheduledNotificationAsync(LIVE_NOTIFICATION_ID);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export async function sendAutoCheckInNotification(params: {
+  stop: PlanStop;
+  planId: string;
+  completedCount: number;
+  totalCount: number;
+  nextStopName?: string;
+}): Promise<void> {
+  if (Platform.OS === 'web') return;
+  try {
+    await initNotifications();
+    const perm = await Notifications.getPermissionsAsync();
+    if (perm.status !== 'granted') return;
+
+    const remainingHint = params.nextStopName
+      ? `下一站：${params.nextStopName}`
+      : '本条路线全部站点已打卡完成！';
+
+    await Notifications.scheduleNotificationAsync({
+      content: {
+        title: `🎉 已到达并自动打卡：${params.stop.name}`,
+        body: `行程进度 ${params.completedCount}/${params.totalCount} · ${remainingHint}`,
+        sound: true,
+        priority: Notifications.AndroidNotificationPriority.HIGH,
+        data: {
+          type: 'auto_checkin',
+          planId: params.planId,
+          stopId: params.stop.id,
+        },
+      },
+      trigger:
+        Platform.OS === 'android'
+          ? { channelId: CHANNEL_AUTO_CHECKIN }
+          : null,
+    });
+  } catch {
+    // ignore notification errors
+  }
+}

@@ -2,6 +2,7 @@
 node_modules/
 
 # Secrets & runtime data (NEVER commit AI tokens or AMap keys!)
+data/
 server/data/
 .env
 mobile/.env

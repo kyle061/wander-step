@@ -1,48 +1,51 @@
-import React, { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useMemo } from 'react';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { RoutePlan } from '../types';
+import { DailyStepRecord, RoutePlan, VisitedSpot } from '../types';
 import { theme } from '../theme';
 import { StepRingCard } from '../components/StepRingCard';
+import { formatVisitDateShort } from '../services/cloudSyncService';
 
 interface Props {
   currentSteps: number;
-  sensorAvailable: boolean;
-  sensorStatus: string;
   strideCm: number;
   plan: RoutePlan | null;
   completedStopIds: string[];
-  onAddSimulatedSteps: (delta: number) => void;
-  onResetSimulatedSteps: () => void;
-  onSyncSteps: () => Promise<void>;
+  visitedSpots: VisitedSpot[];
+  dailyStepsHistory: DailyStepRecord[];
+  lastSyncedAt: string | null;
+}
+
+function formatSyncTime(iso: string | null): string {
+  if (!iso) return '等待空闲或凌晨自动上传';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '已自动同步至云端';
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  return `上次自动同步：${mm}-${dd} ${hh}:${min}`;
 }
 
 export function StepsScreen({
   currentSteps,
-  sensorAvailable,
-  sensorStatus,
   strideCm,
   plan,
   completedStopIds,
-  onAddSimulatedSteps,
-  onResetSimulatedSteps,
-  onSyncSteps,
+  visitedSpots,
+  dailyStepsHistory,
+  lastSyncedAt,
 }: Props) {
-  const [syncMsg, setSyncMsg] = useState<string | null>(null);
-
   const plannedSteps = plan?.metrics.totalEstimatedSteps || 0;
   const remainingStops = (plan?.stops || []).filter((s) => !completedStopIds.includes(s.id));
   const remainingStopsSteps = remainingStops.reduce((acc, s) => acc + s.segmentTotalSteps, 0);
 
-  async function handleSync() {
-    setSyncMsg('正在同步至后台...');
-    try {
-      await onSyncSteps();
-      setSyncMsg('已同步今日步数记录到服务端');
-    } catch (err: any) {
-      setSyncMsg(`同步失败：${err?.message || '请检查后端连接'}`);
-    }
-  }
+  const visitedCityCount = useMemo(() => {
+    const cities = new Set(visitedSpots.map((v) => v.city).filter(Boolean));
+    return cities.size;
+  }, [visitedSpots]);
+
+  const recentDays = useMemo(() => dailyStepsHistory.slice(0, 7), [dailyStepsHistory]);
 
   return (
     <ScrollView style={styles.root} contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
@@ -52,46 +55,6 @@ export function StepsScreen({
         strideCm={strideCm}
         intensityLabel={plan?.intensityLabel}
       />
-
-      {/* Sensor Status & Quick Simulator */}
-      <View style={styles.card}>
-        <View style={styles.rowBetween}>
-          <View style={styles.rowGap}>
-            <Ionicons
-              name={sensorAvailable ? 'hardware-chip-outline' : 'walk-outline'}
-              size={18}
-              color={theme.colors.accent}
-            />
-            <Text style={styles.cardTitle}>步数采集来源</Text>
-          </View>
-          <View style={[styles.badge, sensorAvailable ? styles.badgeOk : styles.badgeWarn]}>
-            <Text style={[styles.badgeText, sensorAvailable ? styles.badgeOkText : styles.badgeWarnText]}>
-              {sensorAvailable ? '硬件计步器' : '模拟/手动校准'}
-            </Text>
-          </View>
-        </View>
-
-        <Text style={styles.desc}>{sensorStatus}</Text>
-        <Text style={styles.desc}>当前步幅校准：{strideCm} 厘米/步（可在「设置」页微调）</Text>
-
-        <View style={styles.simRow}>
-          <Pressable style={styles.simBtn} onPress={() => onAddSimulatedSteps(500)}>
-            <Text style={styles.simBtnText}>+500 步</Text>
-          </Pressable>
-          <Pressable style={styles.simBtn} onPress={() => onAddSimulatedSteps(2000)}>
-            <Text style={styles.simBtnText}>+2,000 步</Text>
-          </Pressable>
-          <Pressable style={styles.simBtnMuted} onPress={onResetSimulatedSteps}>
-            <Text style={styles.simBtnMutedText}>重置模拟</Text>
-          </Pressable>
-        </View>
-
-        <Pressable style={styles.syncBtn} onPress={handleSync}>
-          <Ionicons name="cloud-upload-outline" size={16} color="#fff" />
-          <Text style={styles.syncBtnText}>同步今日步数到服务端</Text>
-        </Pressable>
-        {syncMsg ? <Text style={styles.syncMsg}>{syncMsg}</Text> : null}
-      </View>
 
       {/* Remaining Stops Breakdown */}
       <View style={styles.card}>
@@ -126,8 +89,86 @@ export function StepsScreen({
             <Text style={styles.desc}>当前规划的所有站点均已打卡完成！</Text>
           )
         ) : (
-          <Text style={styles.desc}>请先在「路线规划」页生成一条行程，这里将展示每一站还需走多少步。</Text>
+          <Text style={styles.desc}>请先在「AI 规划」页生成一条行程，这里将展示每一站还需走多少步。</Text>
         )}
+      </View>
+
+      {/* Visited Footprints History */}
+      <View style={styles.card}>
+        <View style={styles.rowBetween}>
+          <View style={styles.rowGap}>
+            <Ionicons name="footsteps-outline" size={17} color={theme.colors.spot} />
+            <Text style={styles.cardTitle}>历史足迹记录</Text>
+          </View>
+          <View style={styles.countPill}>
+            <Text style={styles.countPillText}>
+              {visitedCityCount} 城 · {visitedSpots.length} 处
+            </Text>
+          </View>
+        </View>
+
+        {visitedSpots.length > 0 ? (
+          <View style={styles.visitList}>
+            {visitedSpots.slice(0, 12).map((spot) => (
+              <View key={spot.key} style={styles.visitRow}>
+                <View
+                  style={[
+                    styles.visitIcon,
+                    { backgroundColor: spot.category === 'food' ? theme.colors.foodSoft : theme.colors.spotSoft },
+                  ]}
+                >
+                  <Ionicons
+                    name={spot.category === 'food' ? 'restaurant-outline' : 'checkmark-done-outline'}
+                    size={15}
+                    color={spot.category === 'food' ? theme.colors.food : theme.colors.spot}
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <View style={styles.visitTitleRow}>
+                    <Text style={styles.visitName} numberOfLines={1}>
+                      {spot.name}
+                    </Text>
+                    {spot.source === 'auto' ? (
+                      <View style={styles.autoTag}>
+                        <Text style={styles.autoTagText}>自动打卡</Text>
+                      </View>
+                    ) : null}
+                  </View>
+                  <Text style={styles.visitMeta} numberOfLines={1}>
+                    {spot.city} · {formatVisitDateShort(spot.lastVisitedAt)}
+                    {spot.visitCount > 1 ? ` · 共去过 ${spot.visitCount} 次` : ''}
+                  </Text>
+                </View>
+              </View>
+            ))}
+          </View>
+        ) : (
+          <Text style={styles.desc}>
+            打卡过的景点与美食会自动保存到云端，下次搜索或再次来到该城市时会自动提示「已去过」。
+          </Text>
+        )}
+      </View>
+
+      {/* Recent Daily Step History */}
+      {recentDays.length > 0 ? (
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>近期云端步数记录</Text>
+          <View style={styles.dayList}>
+            {recentDays.map((item) => (
+              <View key={item.date} style={styles.dayRow}>
+                <Text style={styles.dayDate}>{item.date}</Text>
+                <Text style={styles.daySteps}>{item.steps.toLocaleString()} 步</Text>
+              </View>
+            ))}
+          </View>
+        </View>
+      ) : null}
+
+      <View style={styles.syncFooter}>
+        <Ionicons name="cloud-done-outline" size={14} color={theme.colors.inkMuted} />
+        <Text style={styles.syncFooterText}>
+          数据已自动同步至云端（每日凌晨与空闲时段自动上传）· {formatSyncTime(lastSyncedAt)}
+        </Text>
       </View>
     </ScrollView>
   );
@@ -148,41 +189,13 @@ const styles = StyleSheet.create({
   rowGap: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   cardTitle: { fontSize: 15.5, fontWeight: '800', color: theme.colors.ink },
   desc: { fontSize: 12.5, color: theme.colors.inkSecondary, lineHeight: 18 },
-  badge: { paddingHorizontal: 9, paddingVertical: 3, borderRadius: theme.radius.pill },
-  badgeOk: { backgroundColor: theme.colors.spotSoft },
-  badgeWarn: { backgroundColor: theme.colors.foodSoft },
-  badgeText: { fontSize: 11, fontWeight: '700' },
-  badgeOkText: { color: theme.colors.spot },
-  badgeWarnText: { color: theme.colors.food },
-  simRow: { flexDirection: 'row', gap: 8, marginTop: 4 },
-  simBtn: {
-    flex: 1,
-    backgroundColor: theme.colors.accentSoft,
-    paddingVertical: 9,
-    borderRadius: theme.radius.sm,
-    alignItems: 'center',
+  countPill: {
+    backgroundColor: theme.colors.spotSoft,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: theme.radius.pill,
   },
-  simBtnText: { fontSize: 12.5, fontWeight: '700', color: theme.colors.accent },
-  simBtnMuted: {
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    borderRadius: theme.radius.sm,
-    backgroundColor: theme.colors.surfaceMuted,
-    alignItems: 'center',
-  },
-  simBtnMutedText: { fontSize: 12.5, fontWeight: '600', color: theme.colors.inkSecondary },
-  syncBtn: {
-    backgroundColor: theme.colors.ink,
-    borderRadius: theme.radius.md,
-    paddingVertical: 11,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    marginTop: 4,
-  },
-  syncBtnText: { color: '#fff', fontSize: 13.5, fontWeight: '700' },
-  syncMsg: { fontSize: 12, color: theme.colors.spot, textAlign: 'center' },
+  countPillText: { fontSize: 11, fontWeight: '700', color: theme.colors.spot },
   stopList: { gap: 10, marginTop: 4 },
   stopRow: {
     flexDirection: 'row',
@@ -204,4 +217,56 @@ const styles = StyleSheet.create({
   stopName: { fontSize: 13.5, fontWeight: '700', color: theme.colors.ink },
   stopMeta: { fontSize: 11, color: theme.colors.inkMuted, marginTop: 2 },
   stopTotal: { fontSize: 13, fontWeight: '800', color: theme.colors.accent },
+  visitList: { gap: 8 },
+  visitRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: theme.colors.bg,
+    padding: 10,
+    borderRadius: theme.radius.sm,
+  },
+  visitIcon: {
+    width: 30,
+    height: 30,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  visitTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  visitName: { fontSize: 13.5, fontWeight: '700', color: theme.colors.ink, flexShrink: 1 },
+  autoTag: {
+    backgroundColor: theme.colors.spotSoft,
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 5,
+  },
+  autoTagText: { fontSize: 10, fontWeight: '700', color: theme.colors.spot },
+  visitMeta: { fontSize: 11.5, color: theme.colors.inkMuted, marginTop: 2 },
+  dayList: { gap: 6 },
+  dayRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: theme.colors.bg,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: theme.radius.sm,
+  },
+  dayDate: { fontSize: 12.5, fontWeight: '600', color: theme.colors.inkSecondary },
+  daySteps: { fontSize: 13, fontWeight: '800', color: theme.colors.ink },
+  syncFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingVertical: 4,
+    paddingHorizontal: 8,
+  },
+  syncFooterText: {
+    fontSize: 11,
+    color: theme.colors.inkMuted,
+    textAlign: 'center',
+    flexShrink: 1,
+  },
 });

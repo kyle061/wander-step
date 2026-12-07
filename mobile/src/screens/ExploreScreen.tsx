@@ -10,10 +10,15 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { LocationInfo, Poi } from '../types';
+import { LocationInfo, Poi, VisitedSpot } from '../types';
 import { GpsPermissionState } from '../hooks/useLocation';
 import { theme } from '../theme';
 import { openAmapNavigation } from '../components/RouteMapCard';
+import {
+  findVisitedSpotMatch,
+  formatVisitDateShort,
+  getVisitedSpotsInCity,
+} from '../services/cloudSyncService';
 
 interface Props {
   location: LocationInfo;
@@ -32,6 +37,7 @@ interface Props {
   destinationError: string | null;
   searchKeyword: string;
   selectedPoiIds: string[];
+  visitedSpots: VisitedSpot[];
   onChangeScope: (scope: 'nearby' | 'city') => void;
   onChangeDestinationInput: (val: string) => void;
   onSubmitDestination: (val?: string) => void;
@@ -66,6 +72,7 @@ export function ExploreScreen({
   destinationError,
   searchKeyword,
   selectedPoiIds,
+  visitedSpots,
   onChangeScope,
   onChangeDestinationInput,
   onSubmitDestination,
@@ -80,11 +87,29 @@ export function ExploreScreen({
   onGoToPlanner,
 }: Props) {
   const [filter, setFilter] = useState<'all' | 'food' | 'attraction'>('all');
+  const [hideVisited, setHideVisited] = useState<boolean>(false);
+
+  const cityVisitedSpots = useMemo(
+    () => getVisitedSpotsInCity(visitedSpots, location.city),
+    [visitedSpots, location.city]
+  );
+
+  const visitedMatchMap = useMemo(() => {
+    const map = new Map<string, VisitedSpot>();
+    for (const p of pois) {
+      const match = findVisitedSpotMatch(p, visitedSpots, location.city);
+      if (match) map.set(p.id, match);
+    }
+    return map;
+  }, [pois, visitedSpots, location.city]);
 
   const filteredPois = useMemo(() => {
-    if (filter === 'all') return pois;
-    return pois.filter((p) => p.category === filter);
-  }, [pois, filter]);
+    return pois.filter((p) => {
+      if (filter !== 'all' && p.category !== filter) return false;
+      if (hideVisited && visitedMatchMap.has(p.id)) return false;
+      return true;
+    });
+  }, [pois, filter, hideVisited, visitedMatchMap]);
 
   const foodCount = useMemo(() => pois.filter((p) => p.category === 'food').length, [pois]);
   const spotCount = useMemo(() => pois.filter((p) => p.category === 'attraction').length, [pois]);
@@ -272,6 +297,32 @@ export function ExploreScreen({
           </ScrollView>
         </View>
 
+        {/* City Visited Footprint Reminder */}
+        {cityVisitedSpots.length > 0 ? (
+          <View style={styles.cityVisitedBanner}>
+            <View style={styles.cityVisitedLeft}>
+              <View style={styles.cityVisitedTitleRow}>
+                <Ionicons name="checkmark-done-circle" size={16} color={theme.colors.spot} />
+                <Text style={styles.cityVisitedTitle}>
+                  你在 {location.city} 已去过 {cityVisitedSpots.length} 处地点
+                </Text>
+              </View>
+              <Text style={styles.cityVisitedSub} numberOfLines={1}>
+                足迹：{cityVisitedSpots.slice(0, 3).map((s) => s.name).join('、')}
+                {cityVisitedSpots.length > 3 ? ' 等' : ''}
+              </Text>
+            </View>
+            <Pressable
+              style={[styles.hideVisitedBtn, hideVisited && styles.hideVisitedBtnActive]}
+              onPress={() => setHideVisited((v) => !v)}
+            >
+              <Text style={[styles.hideVisitedText, hideVisited && styles.hideVisitedTextActive]}>
+                {hideVisited ? '显示全部' : '仅看未去过'}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
+
         {/* Category Filter */}
         <View style={styles.filterRow}>
           {[
@@ -314,6 +365,7 @@ export function ExploreScreen({
             {filteredPois.map((poi) => {
               const isSelected = selectedPoiIds.includes(poi.id);
               const isFood = poi.category === 'food';
+              const visited = visitedMatchMap.get(poi.id) || null;
               return (
                 <Pressable
                   key={poi.id}
@@ -332,6 +384,14 @@ export function ExploreScreen({
                         />
                         <Text style={styles.catBadgeFloatText}>{poi.badge}</Text>
                       </View>
+                      {visited ? (
+                        <View style={styles.visitedFloat}>
+                          <Ionicons name="checkmark-circle" size={12} color="#fff" />
+                          <Text style={styles.visitedFloatText}>
+                            已去过{visited.visitCount > 1 ? ` ${visited.visitCount}次` : ''}
+                          </Text>
+                        </View>
+                      ) : null}
                       <View style={styles.detailHintFloat}>
                         <Text style={styles.detailHintText}>查看详情 ›</Text>
                       </View>
@@ -351,6 +411,16 @@ export function ExploreScreen({
                         ) : null}
                       </View>
                     </View>
+
+                    {visited ? (
+                      <View style={styles.visitedInlineRow}>
+                        <Ionicons name="checkmark-circle" size={13} color={theme.colors.spot} />
+                        <Text style={styles.visitedInlineText}>
+                          这个地点你已经去过（{formatVisitDateShort(visited.lastVisitedAt)}
+                          {visited.visitCount > 1 ? ` · 共 ${visited.visitCount} 次` : ''}）
+                        </Text>
+                      </View>
+                    ) : null}
 
                     <Text style={styles.poiSig} numberOfLines={2}>
                       {poi.address}
@@ -552,6 +622,64 @@ const styles = StyleSheet.create({
   quickChipActive: { backgroundColor: theme.colors.accent, borderColor: theme.colors.accent },
   quickChipText: { fontSize: 12, fontWeight: '600', color: theme.colors.inkSecondary },
   quickChipTextActive: { color: '#fff' },
+  cityVisitedBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    backgroundColor: theme.colors.spotSoft,
+    borderRadius: theme.radius.md,
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: '#C6E7D5',
+  },
+  cityVisitedLeft: { flex: 1, gap: 2 },
+  cityVisitedTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  cityVisitedTitle: { fontSize: 13, fontWeight: '800', color: theme.colors.spot },
+  cityVisitedSub: { fontSize: 11.5, color: theme.colors.inkSecondary },
+  hideVisitedBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: theme.radius.pill,
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#B4DFC8',
+  },
+  hideVisitedBtnActive: {
+    backgroundColor: theme.colors.spot,
+    borderColor: theme.colors.spot,
+  },
+  hideVisitedText: { fontSize: 11.5, fontWeight: '700', color: theme.colors.spot },
+  hideVisitedTextActive: { color: '#fff' },
+  visitedFloat: {
+    position: 'absolute',
+    top: 10,
+    right: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(30, 122, 76, 0.94)',
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: theme.radius.pill,
+  },
+  visitedFloatText: { color: '#fff', fontSize: 11, fontWeight: '800' },
+  visitedInlineRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: theme.colors.spotSoft,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 7,
+  },
+  visitedInlineText: {
+    flex: 1,
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: theme.colors.spot,
+  },
   filterRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   filterTab: {
     paddingHorizontal: 12,

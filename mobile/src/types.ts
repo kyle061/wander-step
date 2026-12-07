@@ -91,3 +91,59 @@ export interface ClientConfig {
   amapJsSecurityCode: string;
   defaultStrideCm: number;
 }
+
+export interface VisitedSpot {
+  key: string;
+  poiId: string;
+  name: string;
+  city: string;
+  district?: string;
+  category: PoiCategory;
+  address?: string;
+  imageUrl?: string;
+  lat: number;
+  lng: number;
+  firstVisitedAt: string;
+  lastVisitedAt: string;
+  visitCount: number;
+  source: 'auto' | 'manual';
+  routeTitle?: string;
+}
+
+export interface DailyStepRecord {
+  date: string;
+  steps: number;
+  plannedSteps: number;
+  strideCm: number;
+  distanceKm?: number;
+  caloriesBurned?: number;
+  completedStopIds: string[];
+  updatedAt: string;
+}
+
+export type LiveDisplayMode = 'dynamic_island' | 'ongoing_notification' | 'banner';
+
+export interface ActiveRouteSession {
+  isActive: boolean;
+  planId: string;
+  plan: RoutePlan;
+  startedAt: string;
+  completedStopIds: string[];
+  autoCheckedStopIds: string[];
+  lastAutoCheckedStopId?: string | null;
+  lastAutoCheckedAt?: string | null;
+  liveMode: LiveDisplayMode;
+  updatedAt: string;
+}
+
+export interface CloudSyncState {
+  deviceId: string;
+  strideCm: number;
+  visitedSpots: VisitedSpot[];
+  dailySteps: Record<string, DailyStepRecord>;
+  dailyStepsHistory: DailyStepRecord[];
+  savedPlans: RoutePlan[];
+  activeSession: ActiveRouteSession | null;
+  lastSyncedAt: string | null;
+  lastDailyAutoSyncDate: string | null;
+}

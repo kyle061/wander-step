@@ -22,6 +22,8 @@ import { theme } from '../theme';
 interface Props {
   clientConfig: ClientConfig | null;
   strideCm: number;
+  lastSyncedAt: string | null;
+  visitedCount: number;
   onChangeStride: (cm: number) => void;
   onReloadBackend: () => Promise<void>;
 }
@@ -29,7 +31,14 @@ interface Props {
 const STORAGE_NOTIFY_KEY = '@wander_step:notify_enabled';
 const STORAGE_STEP_ALERT_KEY = '@wander_step:step_goal_alert';
 
-export function SettingsScreen({ clientConfig, strideCm, onChangeStride, onReloadBackend }: Props) {
+export function SettingsScreen({
+  clientConfig,
+  strideCm,
+  lastSyncedAt,
+  visitedCount,
+  onChangeStride,
+  onReloadBackend,
+}: Props) {
   const [urlInput, setUrlInput] = useState('http://localhost:3001');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [showDevConfig, setShowDevConfig] = useState(false);
@@ -214,6 +223,24 @@ export function SettingsScreen({ clientConfig, strideCm, onChangeStride, onReloa
             trackColor={{ false: '#D6D3D1', true: theme.colors.accent }}
             thumbColor="#fff"
           />
+        </View>
+
+        <View style={styles.divider} />
+
+        <View style={styles.settingRow}>
+          <View style={[styles.iconBox, { backgroundColor: theme.colors.spotSoft }]}>
+            <Ionicons name="cloud-done-outline" size={18} color={theme.colors.spot} />
+          </View>
+          <View style={styles.rowBody}>
+            <Text style={styles.rowTitle}>云端自动同步与凌晨上传</Text>
+            <Text style={styles.rowSub}>
+              已记录 {visitedCount} 处足迹 · 每日凌晨及空闲时段自动上传
+              {lastSyncedAt ? `（最近：${new Date(lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}）` : ''}
+            </Text>
+          </View>
+          <View style={[styles.statusBadge, styles.badgeOk]}>
+            <Text style={[styles.statusBadgeText, styles.badgeOkText]}>自动</Text>
+          </View>
         </View>
 
         <View style={styles.divider} />

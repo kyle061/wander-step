@@ -1,17 +1,50 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
+import * as Location from 'expo-location';
+import * as Notifications from 'expo-notifications';
 import { Ionicons } from '@expo/vector-icons';
 
-import { ClientConfig, IntensityMode, Poi, RoutePlan } from './src/types';
+import {
+  ActiveRouteSession,
+  ClientConfig,
+  DailyStepRecord,
+  IntensityMode,
+  Poi,
+  RoutePlan,
+  VisitedSpot,
+} from './src/types';
 import {
   createRoutePlan,
   fetchClientConfig,
   fetchNearby,
   geocodeDestination,
-  syncStepsToServer,
 } from './src/services/api';
+import {
+  findVisitedSpotMatch,
+  hydrateFromCloud,
+  loadLocalSnapshot,
+  loadLocalStrideCm,
+  performCloudUpload,
+  recordVisitedSpotLocal,
+  registerAutoBackgroundSync,
+  removeVisitedSpotLocal,
+  saveLocalPlan,
+  saveLocalStrideCm,
+  upsertLocalDailySteps,
+} from './src/services/cloudSyncService';
+import {
+  getNextUncompletedStop,
+  processLocationForActiveRoute,
+  resumeActiveRouteIfNeeded,
+  setTrackedStepsForBackground,
+  startActiveRoute,
+  stopActiveRoute,
+  subscribeActiveRouteEvents,
+  updateActiveRouteSessionStops,
+} from './src/services/activeRouteService';
+import { initNotifications } from './src/services/liveActivityService';
 import { useLocation } from './src/hooks/useLocation';
 import { usePedometer } from './src/hooks/usePedometer';
 import { ExploreScreen } from './src/screens/ExploreScreen';
@@ -19,6 +52,7 @@ import { PlannerScreen } from './src/screens/PlannerScreen';
 import { StepsScreen } from './src/screens/StepsScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
 import { PoiDetailModal } from './src/components/PoiDetailModal';
+import { ActiveRouteBanner } from './src/components/ActiveRouteBanner';
 import { theme } from './src/theme';
 
 type TabKey = 'explore' | 'planner' | 'steps' | 'settings';
@@ -39,7 +73,7 @@ function MainApp() {
     setCustomDestination,
     updateAddressMeta,
   } = useLocation();
-  const { sensorAvailable, currentSteps, statusText, addSimulatedSteps, resetSimulatedSteps } = usePedometer();
+  const { currentSteps } = usePedometer();
 
   const [pois, setPois] = useState<Poi[]>([]);
   const [poiSource, setPoiSource] = useState<'amap' | 'osm' | 'empty'>('osm');
@@ -58,19 +92,254 @@ function MainApp() {
   const [intensity, setIntensity] = useState<IntensityMode>('balanced');
   const [userPreference, setUserPreference] = useState<string>('');
   const [plan, setPlan] = useState<RoutePlan | null>(null);
+  const [savedPlans, setSavedPlans] = useState<RoutePlan[]>([]);
   const [generatingPlan, setGeneratingPlan] = useState<boolean>(false);
   const [planError, setPlanError] = useState<string | null>(null);
   const [completedStopIds, setCompletedStopIds] = useState<string[]>([]);
+
+  // Cloud sync, visit history & active background route states
+  const [visitedSpots, setVisitedSpots] = useState<VisitedSpot[]>([]);
+  const [dailyStepsMap, setDailyStepsMap] = useState<Record<string, DailyStepRecord>>({});
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [activeSession, setActiveSession] = useState<ActiveRouteSession | null>(null);
+  const [distanceToNextMeters, setDistanceToNextMeters] = useState<number | null>(null);
+  const [startingRoute, setStartingRoute] = useState<boolean>(false);
+
+  const stepsRef = useRef<number>(currentSteps);
+  const locationRef = useRef(location);
+  const idleSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    stepsRef.current = currentSteps;
+    setTrackedStepsForBackground(currentSteps);
+  }, [currentSteps]);
+
+  useEffect(() => {
+    locationRef.current = location;
+  }, [location]);
+
+  const dailyStepsHistory = useMemo(
+    () =>
+      Object.values(dailyStepsMap).sort((a, b) =>
+        String(b.date || '').localeCompare(String(a.date || ''))
+      ),
+    [dailyStepsMap]
+  );
+
+  const nextActiveStop = useMemo(() => getNextUncompletedStop(activeSession), [activeSession]);
+
+  const scheduleIdleCloudUpload = useCallback(() => {
+    if (idleSyncTimerRef.current) {
+      clearTimeout(idleSyncTimerRef.current);
+    }
+    idleSyncTimerRef.current = setTimeout(() => {
+      performCloudUpload('background_idle')
+        .then((res) => {
+          if (res) {
+            setVisitedSpots(res.visitedSpots);
+            setDailyStepsMap(res.dailySteps);
+            setSavedPlans(res.savedPlans);
+            setLastSyncedAt(res.lastSyncedAt);
+          }
+        })
+        .catch(() => {});
+    }, 15000);
+  }, []);
+
+  const handleChangeStride = useCallback(
+    (cm: number) => {
+      setStrideCm(cm);
+      saveLocalStrideCm(cm).catch(() => {});
+      scheduleIdleCloudUpload();
+    },
+    [scheduleIdleCloudUpload]
+  );
 
   const loadConfig = useCallback(async () => {
     try {
       const cfg = await fetchClientConfig();
       setClientConfig(cfg);
-      if (cfg.defaultStrideCm) setStrideCm(cfg.defaultStrideCm);
+      const localStride = await loadLocalStrideCm();
+      if (localStride) {
+        setStrideCm(localStride);
+      } else if (cfg.defaultStrideCm) {
+        setStrideCm(cfg.defaultStrideCm);
+      }
     } catch {
-      // Backend might not be reachable yet; handled in Settings
+      // Backend might not be reachable yet
     }
   }, []);
+
+  // Hydrate local + cloud history, register daily dawn / idle background sync & resume active route
+  useEffect(() => {
+    let mounted = true;
+    initNotifications().catch(() => {});
+    registerAutoBackgroundSync().catch(() => {});
+
+    async function bootstrapCloudState() {
+      const localStride = await loadLocalStrideCm();
+      if (mounted) setStrideCm(localStride);
+
+      const local = await loadLocalSnapshot();
+      if (mounted) {
+        setVisitedSpots(local.visitedSpots);
+        setDailyStepsMap(local.dailySteps);
+        setSavedPlans(local.savedPlans);
+        setLastSyncedAt(local.lastSyncedAt);
+        if (local.activeSession?.isActive) {
+          setActiveSession(local.activeSession);
+          setPlan(local.activeSession.plan);
+          setCompletedStopIds(local.activeSession.completedStopIds || []);
+        } else if (local.savedPlans.length > 0) {
+          setPlan(local.savedPlans[0]);
+        }
+      }
+
+      const hydrated = await hydrateFromCloud();
+      if (!mounted) return;
+      setVisitedSpots(hydrated.visitedSpots);
+      setDailyStepsMap(hydrated.dailySteps);
+      setSavedPlans(hydrated.savedPlans);
+      setLastSyncedAt(hydrated.lastSyncedAt);
+
+      if (hydrated.activeSession?.isActive) {
+        setActiveSession(hydrated.activeSession);
+        setPlan(hydrated.activeSession.plan);
+        setCompletedStopIds(hydrated.activeSession.completedStopIds || []);
+        resumeActiveRouteIfNeeded(stepsRef.current, {
+          lat: locationRef.current.lat,
+          lng: locationRef.current.lng,
+        }).catch(() => {});
+      } else if (!local.activeSession?.isActive && hydrated.savedPlans.length > 0) {
+        setPlan((prev) => prev || hydrated.savedPlans[0]);
+      }
+    }
+
+    bootstrapCloudState();
+    return () => {
+      mounted = false;
+      if (idleSyncTimerRef.current) clearTimeout(idleSyncTimerRef.current);
+    };
+  }, []);
+
+  // Subscribe to background / foreground active-route auto check-in events
+  useEffect(() => {
+    const unsubscribe = subscribeActiveRouteEvents((event) => {
+      setActiveSession(event.session);
+      setDistanceToNextMeters(event.distanceToNextMeters);
+      if (event.session) {
+        setCompletedStopIds(event.session.completedStopIds || []);
+      }
+      if (event.updatedVisitedSpots) {
+        setVisitedSpots(event.updatedVisitedSpots);
+      }
+    });
+    return unsubscribe;
+  }, []);
+
+  // Handle tapping an arrival auto-check-in notification or ongoing live route notification
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    const sub = Notifications.addNotificationResponseReceivedListener((response) => {
+      const data = response.notification.request.content.data as Record<string, any> | undefined;
+      if (data?.type === 'auto_checkin' || data?.type === 'live_route_status') {
+        setActiveTab('planner');
+        if (data?.stopId) {
+          setActiveSession((currentSession) => {
+            const matchedStop = currentSession?.plan.stops.find((s) => s.id === data.stopId);
+            if (matchedStop) setDetailPoi(matchedStop);
+            return currentSession;
+          });
+        }
+      }
+    });
+    return () => sub.remove();
+  }, []);
+
+  // Auto-sync when app moves to background, and re-hydrate any background auto check-ins on resume
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'background' || nextState === 'inactive') {
+        performCloudUpload('background_idle')
+          .then((res) => {
+            if (res) setLastSyncedAt(res.lastSyncedAt);
+          })
+          .catch(() => {});
+      } else if (nextState === 'active') {
+        loadLocalSnapshot()
+          .then((snap) => {
+            setVisitedSpots(snap.visitedSpots);
+            setDailyStepsMap(snap.dailySteps);
+            setSavedPlans(snap.savedPlans);
+            setLastSyncedAt(snap.lastSyncedAt);
+            if (snap.activeSession?.isActive) {
+              setActiveSession(snap.activeSession);
+              setCompletedStopIds(snap.activeSession.completedStopIds || []);
+            }
+          })
+          .catch(() => {});
+      }
+    });
+    return () => sub.remove();
+  }, []);
+
+  // Auto-persist daily steps & schedule silent cloud upload when steps or completed stops change
+  useEffect(() => {
+    if (currentSteps <= 0 && completedStopIds.length === 0) return;
+    upsertLocalDailySteps({
+      steps: currentSteps,
+      plannedSteps: plan?.metrics.totalEstimatedSteps || 0,
+      strideCm,
+      completedStopIds,
+    })
+      .then((updatedMap) => {
+        setDailyStepsMap(updatedMap);
+        scheduleIdleCloudUpload();
+      })
+      .catch(() => {});
+  }, [currentSteps, plan?.metrics.totalEstimatedSteps, strideCm, completedStopIds, scheduleIdleCloudUpload]);
+
+  // Foreground continuous GPS watcher while an active route is running (auto check-in <= 120m)
+  useEffect(() => {
+    if (!activeSession?.isActive || Platform.OS === 'web') {
+      if (!activeSession?.isActive) setDistanceToNextMeters(null);
+      return;
+    }
+
+    let watchSub: Location.LocationSubscription | null = null;
+    let active = true;
+
+    async function startForegroundWatcher() {
+      try {
+        const perm = await Location.getForegroundPermissionsAsync();
+        if (perm.status !== 'granted' || !active) return;
+
+        watchSub = await Location.watchPositionAsync(
+          {
+            accuracy: Location.Accuracy.Balanced,
+            timeInterval: 8000,
+            distanceInterval: 15,
+          },
+          (pos) => {
+            if (!active || !pos?.coords) return;
+            processLocationForActiveRoute(
+              pos.coords.latitude,
+              pos.coords.longitude,
+              stepsRef.current
+            ).catch(() => {});
+          }
+        );
+      } catch {
+        // background task will still handle updates if granted
+      }
+    }
+
+    startForegroundWatcher();
+    return () => {
+      active = false;
+      watchSub?.remove();
+    };
+  }, [activeSession?.isActive, activeSession?.planId]);
 
   const loadNearby = useCallback(
     async (overrideKeyword?: string, overrideScope?: 'nearby' | 'city', targetPage = 1, append = false) => {
@@ -173,28 +442,146 @@ function MainApp() {
       });
       setPlan(res.plan);
       setCompletedStopIds([]);
+      const updatedPlans = await saveLocalPlan(res.plan);
+      setSavedPlans(updatedPlans);
+      scheduleIdleCloudUpload();
     } catch (err: any) {
       setPlanError(err?.message || '生成路线失败，请检查后端服务');
     } finally {
       setGeneratingPlan(false);
     }
-  }, [location.lat, location.lng, location.city, intensity, selectedPoiIds, userPreference, strideCm, pois]);
+  }, [
+    location.lat,
+    location.lng,
+    location.city,
+    intensity,
+    selectedPoiIds,
+    userPreference,
+    strideCm,
+    pois,
+    scheduleIdleCloudUpload,
+  ]);
 
-  const handleToggleStopCompleted = useCallback((stopId: string) => {
-    setCompletedStopIds((prev) =>
-      prev.includes(stopId) ? prev.filter((id) => id !== stopId) : [...prev, stopId]
-    );
+  const handleSelectSavedPlan = useCallback(
+    (selected: RoutePlan) => {
+      setPlan(selected);
+      if (activeSession?.isActive && activeSession.planId === selected.id) {
+        setCompletedStopIds(activeSession.completedStopIds || []);
+      } else {
+        setCompletedStopIds([]);
+      }
+    },
+    [activeSession]
+  );
+
+  const handleStartRoute = useCallback(
+    async (targetPlan: RoutePlan) => {
+      setStartingRoute(true);
+      try {
+        const result = await startActiveRoute({
+          plan: targetPlan,
+          completedStopIds: plan?.id === targetPlan.id ? completedStopIds : [],
+          currentSteps: stepsRef.current,
+          currentLocation: !location.isSimulated
+            ? { lat: location.lat, lng: location.lng }
+            : undefined,
+        });
+        setActiveSession(result.session);
+        setPlan(targetPlan);
+        setCompletedStopIds(result.session.completedStopIds || []);
+        setDistanceToNextMeters(result.distanceToNextMeters);
+        const snap = await loadLocalSnapshot();
+        setVisitedSpots(snap.visitedSpots);
+      } finally {
+        setStartingRoute(false);
+      }
+    },
+    [plan?.id, completedStopIds, location.isSimulated, location.lat, location.lng]
+  );
+
+  const handleStopRoute = useCallback(async () => {
+    await stopActiveRoute();
+    setActiveSession(null);
+    setDistanceToNextMeters(null);
   }, []);
 
-  const handleSyncSteps = useCallback(async () => {
-    await syncStepsToServer({
-      deviceId: 'mobile-user',
-      currentSteps,
-      plannedSteps: plan?.metrics.totalEstimatedSteps || 0,
-      strideCm,
-      completedStopIds,
-    });
-  }, [currentSteps, plan, strideCm, completedStopIds]);
+  const handleToggleStopCompleted = useCallback(
+    (stopId: string) => {
+      setCompletedStopIds((prev) => {
+        const alreadyDone = prev.includes(stopId);
+        const next = alreadyDone ? prev.filter((id) => id !== stopId) : [...prev, stopId];
+
+        // Record visited footprint when checking in a stop
+        if (!alreadyDone && plan) {
+          const stop = plan.stops.find((s) => s.id === stopId);
+          if (stop) {
+            recordVisitedSpotLocal({
+              poi: stop,
+              city: plan.city || location.city,
+              district: location.district,
+              source: 'manual',
+              routeTitle: plan.title,
+            })
+              .then((updated) => {
+                setVisitedSpots(updated);
+                performCloudUpload('realtime')
+                  .then((res) => {
+                    if (res) setLastSyncedAt(res.lastSyncedAt);
+                  })
+                  .catch(() => {});
+              })
+              .catch(() => {});
+          }
+        }
+
+        // Keep active route Live Activity / ongoing notification in sync
+        if (activeSession?.isActive && plan && activeSession.planId === plan.id) {
+          updateActiveRouteSessionStops({
+            session: activeSession,
+            completedStopIds: next,
+            currentSteps: stepsRef.current,
+            currentLocation: !location.isSimulated
+              ? { lat: location.lat, lng: location.lng }
+              : undefined,
+          })
+            .then(setActiveSession)
+            .catch(() => {});
+        }
+
+        return next;
+      });
+    },
+    [plan, activeSession, location.city, location.district, location.isSimulated, location.lat, location.lng]
+  );
+
+  const handleToggleVisitedPoi = useCallback(
+    async (poi: Poi) => {
+      const existing = findVisitedSpotMatch(poi, visitedSpots, location.city);
+      if (existing) {
+        const updated = await removeVisitedSpotLocal(existing.key);
+        setVisitedSpots(updated);
+      } else {
+        const updated = await recordVisitedSpotLocal({
+          poi,
+          city: location.city,
+          district: location.district,
+          source: 'manual',
+        });
+        setVisitedSpots(updated);
+      }
+      performCloudUpload('realtime')
+        .then((res) => {
+          if (res) setLastSyncedAt(res.lastSyncedAt);
+        })
+        .catch(() => {});
+    },
+    [visitedSpots, location.city, location.district]
+  );
+
+  const detailVisitedRecord = useMemo(
+    () => (detailPoi ? findVisitedSpotMatch(detailPoi, visitedSpots, location.city) : null),
+    [detailPoi, visitedSpots, location.city]
+  );
 
   const tabs: { key: TabKey; label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
     { key: 'explore', label: '搜索探索', icon: 'compass-outline' },
@@ -206,23 +593,6 @@ function MainApp() {
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
       <StatusBar style="dark" />
-
-      {/* App Header */}
-      <View style={styles.header}>
-        <View style={styles.brandRow}>
-          <View style={styles.logoBadge}>
-            <Text style={styles.logoText}>步</Text>
-          </View>
-          <View>
-            <Text style={styles.appName}>步履寻味</Text>
-            <Text style={styles.appTagline}>实时检索 · AI 路线 · Watch 级计步</Text>
-          </View>
-        </View>
-        <Pressable style={styles.stepPill} onPress={() => setActiveTab('steps')}>
-          <Ionicons name="footsteps" size={13} color={theme.colors.accent} />
-          <Text style={styles.stepPillText}>{currentSteps.toLocaleString()} 步</Text>
-        </Pressable>
-      </View>
 
       {/* Active Screen */}
       <View style={styles.body}>
@@ -244,6 +614,7 @@ function MainApp() {
             destinationError={destinationError}
             searchKeyword={searchKeyword}
             selectedPoiIds={selectedPoiIds}
+            visitedSpots={visitedSpots}
             onChangeScope={(sc) => setSearchScope(sc)}
             onChangeDestinationInput={setDestinationInput}
             onSubmitDestination={handleSubmitDestination}
@@ -268,13 +639,21 @@ function MainApp() {
             userPreference={userPreference}
             selectedPoiCount={selectedPoiIds.length}
             plan={plan}
+            savedPlans={savedPlans}
+            activeSession={activeSession}
+            distanceToNextMeters={distanceToNextMeters}
+            startingRoute={startingRoute}
             generating={generatingPlan}
             error={planError}
             completedStopIds={completedStopIds}
+            visitedSpots={visitedSpots}
             currentSteps={currentSteps}
             onChangeIntensity={setIntensity}
             onChangePreference={setUserPreference}
             onGeneratePlan={handleGeneratePlan}
+            onSelectSavedPlan={handleSelectSavedPlan}
+            onStartRoute={handleStartRoute}
+            onStopRoute={handleStopRoute}
             onToggleStopCompleted={handleToggleStopCompleted}
             onOpenDetail={setDetailPoi}
           />
@@ -282,36 +661,58 @@ function MainApp() {
         {activeTab === 'steps' && (
           <StepsScreen
             currentSteps={currentSteps}
-            sensorAvailable={sensorAvailable}
-            sensorStatus={statusText}
             strideCm={strideCm}
             plan={plan}
             completedStopIds={completedStopIds}
-            onAddSimulatedSteps={addSimulatedSteps}
-            onResetSimulatedSteps={resetSimulatedSteps}
-            onSyncSteps={handleSyncSteps}
+            visitedSpots={visitedSpots}
+            dailyStepsHistory={dailyStepsHistory}
+            lastSyncedAt={lastSyncedAt}
           />
         )}
         {activeTab === 'settings' && (
           <SettingsScreen
             clientConfig={clientConfig}
             strideCm={strideCm}
-            onChangeStride={setStrideCm}
+            lastSyncedAt={lastSyncedAt}
+            visitedCount={visitedSpots.length}
+            onChangeStride={handleChangeStride}
             onReloadBackend={async () => {
               await loadConfig();
               await loadNearby();
+              const synced = await hydrateFromCloud();
+              setVisitedSpots(synced.visitedSpots);
+              setDailyStepsMap(synced.dailySteps);
+              setSavedPlans(synced.savedPlans);
+              setLastSyncedAt(synced.lastSyncedAt);
             }}
           />
         )}
       </View>
+
+      {/* Active Route Live Bar (Fallback normal display when Dynamic Island is unavailable) */}
+      {activeSession?.isActive ? (
+        <ActiveRouteBanner
+          session={activeSession}
+          nextStop={nextActiveStop}
+          distanceToNextMeters={distanceToNextMeters}
+          currentSteps={currentSteps}
+          onPressOpenPlanner={() => {
+            setPlan(activeSession.plan);
+            setActiveTab('planner');
+          }}
+          onStopRoute={handleStopRoute}
+        />
+      ) : null}
 
       {/* In-App Rich POI Detail Modal */}
       <PoiDetailModal
         poi={detailPoi}
         city={location.city}
         isSelected={Boolean(detailPoi && selectedPoiIds.includes(detailPoi.id))}
+        visitedRecord={detailVisitedRecord}
         onClose={() => setDetailPoi(null)}
         onToggleSelect={handleToggleSelectPoi}
+        onToggleVisited={handleToggleVisitedPoi}
       />
 
       {/* Bottom Tab Bar */}
@@ -348,38 +749,6 @@ export default function App() {
 
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: theme.colors.bg },
-  header: {
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    backgroundColor: theme.colors.surface,
-    borderBottomWidth: 1,
-    borderBottomColor: theme.colors.border,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  logoBadge: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    backgroundColor: theme.colors.accent,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  logoText: { color: '#fff', fontSize: 16, fontWeight: '800' },
-  appName: { fontSize: 16, fontWeight: '800', color: theme.colors.ink },
-  appTagline: { fontSize: 11, color: theme.colors.inkMuted },
-  stepPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: theme.colors.accentSoft,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: theme.radius.pill,
-  },
-  stepPillText: { fontSize: 12, fontWeight: '800', color: theme.colors.accent },
   body: { flex: 1 },
   tabBar: {
     flexDirection: 'row',

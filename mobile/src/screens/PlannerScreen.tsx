@@ -10,9 +10,10 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { IntensityMode, LocationInfo, Poi, RoutePlan } from '../types';
+import { ActiveRouteSession, IntensityMode, LocationInfo, Poi, RoutePlan, VisitedSpot } from '../types';
 import { theme } from '../theme';
 import { RouteMapCard, openAmapNavigation } from '../components/RouteMapCard';
+import { findVisitedSpotMatch, formatVisitDateShort } from '../services/cloudSyncService';
 
 interface Props {
   location: LocationInfo;
@@ -20,13 +21,21 @@ interface Props {
   userPreference: string;
   selectedPoiCount: number;
   plan: RoutePlan | null;
+  savedPlans: RoutePlan[];
+  activeSession: ActiveRouteSession | null;
+  distanceToNextMeters: number | null;
+  startingRoute: boolean;
   generating: boolean;
   error: string | null;
   completedStopIds: string[];
+  visitedSpots: VisitedSpot[];
   currentSteps: number;
   onChangeIntensity: (mode: IntensityMode) => void;
   onChangePreference: (val: string) => void;
   onGeneratePlan: () => void;
+  onSelectSavedPlan: (plan: RoutePlan) => void;
+  onStartRoute: (plan: RoutePlan) => void;
+  onStopRoute: () => void;
   onToggleStopCompleted: (stopId: string) => void;
   onOpenDetail: (poi: Poi) => void;
 }
@@ -74,19 +83,32 @@ export function PlannerScreen({
   userPreference,
   selectedPoiCount,
   plan,
+  savedPlans,
+  activeSession,
+  distanceToNextMeters,
+  startingRoute,
   generating,
   error,
   completedStopIds,
+  visitedSpots,
   currentSteps,
   onChangeIntensity,
   onChangePreference,
   onGeneratePlan,
+  onSelectSavedPlan,
+  onStartRoute,
+  onStopRoute,
   onToggleStopCompleted,
   onOpenDetail,
 }: Props) {
   const remainingSteps = plan
     ? Math.max(0, plan.metrics.totalEstimatedSteps - currentSteps)
     : 0;
+  const isThisPlanActive = Boolean(activeSession?.isActive && plan && activeSession.planId === plan.id);
+  const autoCheckedSet = new Set(activeSession?.autoCheckedStopIds || []);
+  const nextUncompletedStop = plan
+    ? plan.stops.find((s) => !completedStopIds.includes(s.id)) || null
+    : null;
 
   return (
     <ScrollView style={styles.root} contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
@@ -147,6 +169,42 @@ export function PlannerScreen({
         {error ? <Text style={styles.errorText}>{error}</Text> : null}
       </View>
 
+      {/* Saved / Previously Planned Routes */}
+      {savedPlans.length > 0 ? (
+        <View style={styles.savedWrap}>
+          <Text style={styles.savedHeader}>已规划的历史路线（点击切换或开启）</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.savedRow}>
+            {savedPlans.slice(0, 8).map((item) => {
+              const selected = plan?.id === item.id;
+              const running = Boolean(activeSession?.isActive && activeSession.planId === item.id);
+              return (
+                <Pressable
+                  key={item.id}
+                  style={[styles.savedChip, selected && styles.savedChipActive]}
+                  onPress={() => onSelectSavedPlan(item)}
+                >
+                  <View style={styles.savedChipTop}>
+                    {running ? <View style={styles.savedLiveDot} /> : null}
+                    <Text style={[styles.savedChipCity, selected && styles.savedChipTextLight]}>
+                      {item.city}
+                    </Text>
+                    <Text style={[styles.savedChipBadge, selected && styles.savedChipTextLight]}>
+                      {running ? '进行中' : `${item.stops.length}站`}
+                    </Text>
+                  </View>
+                  <Text
+                    style={[styles.savedChipTitle, selected && styles.savedChipTextLight]}
+                    numberOfLines={1}
+                  >
+                    {item.title}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        </View>
+      ) : null}
+
       {/* Generated Itinerary */}
       {plan ? (
         <>
@@ -198,6 +256,66 @@ export function PlannerScreen({
               <Ionicons name="bulb-outline" size={15} color={theme.colors.accent} />
               <Text style={styles.adviceText}>{plan.paceAdvice}</Text>
             </View>
+
+            {/* Start / Background Active Route Control */}
+            {isThisPlanActive ? (
+              <View style={styles.activeRouteBox}>
+                <View style={styles.activeRouteTop}>
+                  <View style={styles.activeStatusLeft}>
+                    <View style={styles.activePulseDot} />
+                    <Text style={styles.activeStatusTitle}>行程已在后台挂起运行</Text>
+                  </View>
+                  <View style={styles.liveModeBadge}>
+                    <Text style={styles.liveModeBadgeText}>
+                      {activeSession?.liveMode === 'dynamic_island'
+                        ? '灵动岛展示中'
+                        : activeSession?.liveMode === 'ongoing_notification'
+                          ? '通知栏常驻展示'
+                          : '悬浮条展示中'}
+                    </Text>
+                  </View>
+                </View>
+
+                <Text style={styles.activeRouteSub}>
+                  {nextUncompletedStop
+                    ? `下一站：${nextUncompletedStop.name}${
+                        distanceToNextMeters !== null
+                          ? `（距 ${
+                              distanceToNextMeters >= 1000
+                                ? `${(distanceToNextMeters / 1000).toFixed(1)}km`
+                                : `${distanceToNextMeters}m`
+                            }）`
+                          : ''
+                      } · 到达 120m 内自动打卡`
+                    : '🎉 本条路线所有站点已全部打卡完成！'}
+                </Text>
+
+                <Pressable style={styles.stopRouteBtn} onPress={onStopRoute}>
+                  <Ionicons name="stop-circle-outline" size={16} color={theme.colors.danger} />
+                  <Text style={styles.stopRouteBtnText}>结束后台行程</Text>
+                </Pressable>
+              </View>
+            ) : (
+              <Pressable
+                style={styles.startRouteBtn}
+                onPress={() => onStartRoute(plan)}
+                disabled={startingRoute}
+              >
+                {startingRoute ? (
+                  <ActivityIndicator color="#fff" size="small" />
+                ) : (
+                  <>
+                    <Ionicons name="play-circle" size={18} color="#fff" />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.startRouteBtnTitle}>开启此路线（后台挂起 · 自动打卡）</Text>
+                      <Text style={styles.startRouteBtnSub}>
+                        支持灵动岛实时展示，无灵动岛自动以通知栏/悬浮条展示，到达景点自动打卡
+                      </Text>
+                    </View>
+                  </>
+                )}
+              </Pressable>
+            )}
           </View>
 
           <RouteMapCard origin={{ lat: location.lat, lng: location.lng }} stops={plan.stops} />
@@ -206,7 +324,9 @@ export function PlannerScreen({
           <View style={styles.timeline}>
             {plan.stops.map((stop) => {
               const done = completedStopIds.includes(stop.id);
+              const autoDone = autoCheckedSet.has(stop.id);
               const isFood = stop.category === 'food';
+              const visitedBefore = findVisitedSpotMatch(stop, visitedSpots, plan.city);
               return (
                 <View key={stop.id} style={styles.stopBlock}>
                   {/* Walking / Subway Transit Connector */}
@@ -260,10 +380,19 @@ export function PlannerScreen({
                       >
                         <Ionicons name={done ? 'checkmark-circle' : 'ellipse-outline'} size={18} color={done ? theme.colors.spot : theme.colors.inkMuted} />
                         <Text style={[styles.checkBtnText, done && styles.checkBtnTextDone]}>
-                          {done ? '已打卡' : '打卡'}
+                          {autoDone ? '已自动打卡' : done ? '已打卡' : '打卡'}
                         </Text>
                       </Pressable>
                     </View>
+
+                    {visitedBefore && !done ? (
+                      <View style={styles.prevVisitedBadge}>
+                        <Ionicons name="checkmark-done-outline" size={13} color={theme.colors.spot} />
+                        <Text style={styles.prevVisitedText}>
+                          历史足迹提示：这个地点你之前已去过（{formatVisitDateShort(visitedBefore.lastVisitedAt)}）
+                        </Text>
+                      </View>
+                    ) : null}
 
                     <Text style={styles.highlightText}>✨ {stop.highlight}</Text>
                     <Text style={styles.tipText}>💡 {stop.tip}</Text>
@@ -399,6 +528,78 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
   },
   adviceText: { flex: 1, fontSize: 12, color: theme.colors.ink, lineHeight: 17 },
+  savedWrap: { gap: 8 },
+  savedHeader: { fontSize: 12.5, fontWeight: '700', color: theme.colors.inkSecondary, marginLeft: 2 },
+  savedRow: { gap: 8, paddingVertical: 2 },
+  savedChip: {
+    width: 175,
+    backgroundColor: theme.colors.surface,
+    borderRadius: theme.radius.md,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    gap: 4,
+  },
+  savedChipActive: { backgroundColor: theme.colors.ink, borderColor: theme.colors.ink },
+  savedChipTop: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  savedLiveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#22C55E' },
+  savedChipCity: { fontSize: 11, fontWeight: '700', color: theme.colors.accent },
+  savedChipBadge: { fontSize: 10.5, fontWeight: '600', color: theme.colors.inkMuted, marginLeft: 'auto' },
+  savedChipTitle: { fontSize: 12.5, fontWeight: '700', color: theme.colors.ink },
+  savedChipTextLight: { color: '#fff' },
+  startRouteBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: theme.colors.spot,
+    borderRadius: theme.radius.md,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  startRouteBtnTitle: { color: '#fff', fontSize: 13.5, fontWeight: '800' },
+  startRouteBtnSub: { color: 'rgba(255,255,255,0.88)', fontSize: 11, marginTop: 2, lineHeight: 15 },
+  activeRouteBox: {
+    backgroundColor: theme.colors.spotSoft,
+    borderRadius: theme.radius.md,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#B8E2CB',
+    gap: 8,
+  },
+  activeRouteTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  activeStatusLeft: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  activePulseDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#16A34A' },
+  activeStatusTitle: { fontSize: 13, fontWeight: '800', color: theme.colors.spot },
+  liveModeBadge: {
+    backgroundColor: '#fff',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: theme.radius.pill,
+  },
+  liveModeBadgeText: { fontSize: 10.5, fontWeight: '700', color: theme.colors.spot },
+  activeRouteSub: { fontSize: 12, color: theme.colors.ink, lineHeight: 17, fontWeight: '600' },
+  stopRouteBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    paddingVertical: 8,
+    borderRadius: theme.radius.sm,
+  },
+  stopRouteBtnText: { fontSize: 12.5, fontWeight: '700', color: theme.colors.danger },
+  prevVisitedBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: theme.colors.spotSoft,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 7,
+  },
+  prevVisitedText: { flex: 1, fontSize: 11.5, fontWeight: '700', color: theme.colors.spot },
   timeline: { gap: 4 },
   stopBlock: { gap: 4 },
   walkRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, paddingLeft: 14, paddingVertical: 6 },

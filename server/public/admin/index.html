@@ -1,0 +1,627 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>步履寻味 · 后台配置中心</title>
+  <style>
+    :root {
+      --bg: #F6F4F0;
+      --surface: #FFFFFF;
+      --surface-muted: #F0ECE5;
+      --ink: #1C1917;
+      --ink-secondary: #57534E;
+      --ink-muted: #8A847C;
+      --border: #E5DFD6;
+      --accent: #C85A32;
+      --accent-hover: #AF4B26;
+      --accent-soft: #FBECE6;
+      --green: #1E7A4C;
+      --green-soft: #E6F4EC;
+      --red: #B91C1C;
+      --red-soft: #FEE2E2;
+      --amber: #B45309;
+      --amber-soft: #FEF3C7;
+      --radius: 14px;
+      --shadow: 0 1px 2px rgba(28, 25, 23, 0.05), 0 8px 24px rgba(28, 25, 23, 0.04);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(246, 244, 240, 0.88);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 14px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand-mark {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      background: var(--accent);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+      font-size: 16px;
+      letter-spacing: -0.02em;
+    }
+    .brand h1 { font-size: 16px; font-weight: 700; }
+    .brand p { font-size: 12px; color: var(--ink-muted); }
+
+    .status-strip {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid transparent;
+    }
+    .pill .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+    }
+    .pill.ok { background: var(--green-soft); color: var(--green); border-color: #C4E6D3; }
+    .pill.ok .dot { background: var(--green); }
+    .pill.warn { background: var(--amber-soft); color: var(--amber); border-color: #FDE68A; }
+    .pill.warn .dot { background: var(--amber); }
+
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 28px 24px 64px;
+      display: grid;
+      grid-template-columns: 1.55fr 1fr;
+      gap: 24px;
+      align-items: start;
+    }
+    @media (max-width: 900px) {
+      .container { grid-template-columns: 1fr; }
+    }
+
+    .stack { display: flex; flex-direction: column; gap: 20px; }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+    .card-header {
+      padding: 18px 22px 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .card-header h2 { font-size: 15px; font-weight: 700; }
+    .card-header p { font-size: 12.5px; color: var(--ink-muted); margin-top: 2px; }
+    .card-body { padding: 20px 22px; display: flex; flex-direction: column; gap: 16px; }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+    }
+    @media (max-width: 600px) {
+      .grid-2 { grid-template-columns: 1fr; }
+    }
+
+    .field { display: flex; flex-direction: column; gap: 6px; }
+    .field label {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink-secondary);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .field .hint { font-size: 11.5px; font-weight: 400; color: var(--ink-muted); }
+
+    input, select, textarea {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      font-size: 13.5px;
+      color: var(--ink);
+      background: #FCFBF9;
+      transition: border-color 0.15s, box-shadow 0.15s;
+      font-family: inherit;
+    }
+    input:focus, select:focus, textarea:focus {
+      outline: none;
+      border-color: var(--accent);
+      background: #fff;
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+    textarea { min-height: 76px; resize: vertical; }
+
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding-top: 4px;
+    }
+    button {
+      border: none;
+      border-radius: 10px;
+      padding: 10px 16px;
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .btn-primary { background: var(--accent); color: #fff; }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .btn-secondary { background: var(--surface-muted); color: var(--ink); border: 1px solid var(--border); }
+    .btn-secondary:hover { background: #E7E1D7; }
+    button:disabled { opacity: 0.6; cursor: not-allowed; }
+
+    .test-result {
+      font-size: 12.5px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      display: none;
+    }
+    .test-result.show { display: block; }
+    .test-result.ok { background: var(--green-soft); color: var(--green); }
+    .test-result.err { background: var(--red-soft); color: var(--red); }
+
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      right: 24px;
+      background: var(--ink);
+      color: #fff;
+      padding: 12px 18px;
+      border-radius: 12px;
+      font-size: 13.5px;
+      font-weight: 500;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18);
+      opacity: 0;
+      transform: translateY(10px);
+      pointer-events: none;
+      transition: all 0.2s;
+      z-index: 50;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+
+    .log-list {
+      display: flex;
+      flex-direction: column;
+      max-height: 460px;
+      overflow-y: auto;
+    }
+    .log-item {
+      padding: 12px 22px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .log-item:last-child { border-bottom: none; }
+    .log-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: var(--ink-muted);
+    }
+    .log-tag {
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: var(--surface-muted);
+      color: var(--ink-secondary);
+    }
+    .log-tag.error { background: var(--red-soft); color: var(--red); }
+    .log-text { font-size: 12.5px; color: var(--ink); word-break: break-word; }
+
+    .endpoint-box {
+      background: var(--surface-muted);
+      border-radius: 10px;
+      padding: 12px 14px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: var(--ink-secondary);
+      line-height: 1.7;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark">步</div>
+        <div>
+          <h1>步履寻味 · 后台配置中心</h1>
+          <p>AI Token · 高德地图 Key · 步数与路线规划参数管理</p>
+        </div>
+      </div>
+      <div class="status-strip">
+        <span id="aiStatusPill" class="pill warn"><span class="dot"></span>AI 未配置</span>
+        <span id="amapStatusPill" class="pill warn"><span class="dot"></span>高德 Key 未配置（演示模式）</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="stack">
+      <!-- AI Token Config -->
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2>1. AI 大模型 Token 配置</h2>
+            <p>支持 DeepSeek、通义千问、OpenAI、Gemini 等任意 OpenAI 兼容接口，密钥仅保存在服务端。</p>
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="grid-2">
+            <div class="field">
+              <label for="aiProvider">模型服务商预设</label>
+              <select id="aiProvider">
+                <option value="deepseek">DeepSeek</option>
+                <option value="qwen">通义千问 (DashScope)</option>
+                <option value="openai">OpenAI</option>
+                <option value="gemini">Google Gemini (OpenAI 兼容)</option>
+                <option value="custom">自定义 OpenAI 兼容接口</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="aiModel">模型名称 (Model)</label>
+              <input id="aiModel" type="text" placeholder="如 deepseek-chat / qwen-plus / gpt-4o-mini" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="aiBaseUrl">API Base URL</label>
+            <input id="aiBaseUrl" type="url" placeholder="https://api.deepseek.com/v1" />
+          </div>
+
+          <div class="grid-2">
+            <div class="field">
+              <label for="aiApiKey">
+                AI Token (API Key)
+                <span id="aiKeyState" class="hint">未填写</span>
+              </label>
+              <input id="aiApiKey" type="password" placeholder="sk-..." autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="aiTemp">
+                创意度 (Temperature)
+                <span class="hint">0.1 严谨 ~ 1.0 活泼</span>
+              </label>
+              <input id="aiTemp" type="number" min="0" max="1.5" step="0.1" value="0.7" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="aiPromptExtra">附加规划指令（可选）</label>
+            <textarea id="aiPromptExtra" placeholder="例如：优先推荐本地老字号，尽量避开商业化网红店，提醒排队时间..."></textarea>
+          </div>
+
+          <div id="aiTestResult" class="test-result"></div>
+
+          <div class="actions">
+            <button class="btn-primary" id="saveAllBtn">保存全部配置</button>
+            <button class="btn-secondary" id="testAiBtn">测试 AI 连通性</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- AMap Config -->
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2>2. 高德地图 API 配置</h2>
+            <p>用于 GPS 逆地理编码、附近「必吃榜/高分美食与景点」检索、真实步行路线与步数估算。</p>
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="field">
+            <label for="amapWebKey">
+              高德 Web 服务 Key（必填，用于服务端 POI 与步行规划）
+              <span id="amapWebKeyState" class="hint">未填写</span>
+            </label>
+            <input id="amapWebKey" type="password" placeholder="在高德开放平台创建「Web服务」类型的 Key" autocomplete="off" />
+          </div>
+
+          <div class="grid-2">
+            <div class="field">
+              <label for="amapJsKey">
+                高德 JS API Key（可选，移动端地图渲染）
+                <span id="amapJsKeyState" class="hint">未填写</span>
+              </label>
+              <input id="amapJsKey" type="password" placeholder="可选，用于 App 内嵌高德交互地图" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="amapJsSecurity">
+                高德 JS 安全密钥 (securityJsCode)
+                <span id="amapJsSecState" class="hint">未填写</span>
+              </label>
+              <input id="amapJsSecurity" type="password" placeholder="与 JS API Key 配套的安全密钥" autocomplete="off" />
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="field">
+              <label for="amapRadius">默认搜索半径（米）</label>
+              <input id="amapRadius" type="number" min="500" max="20000" step="500" value="5000" />
+            </div>
+            <div class="field">
+              <label for="defaultStride">默认步幅（厘米 / 步）</label>
+              <input id="defaultStride" type="number" min="45" max="100" step="1" value="72" />
+            </div>
+          </div>
+
+          <div id="amapTestResult" class="test-result"></div>
+
+          <div class="actions">
+            <button class="btn-primary" id="saveAmapBtn">保存全部配置</button>
+            <button class="btn-secondary" id="testAmapBtn">测试高德 API</button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Right Column: Connection Info & Live Logs -->
+    <div class="stack">
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2>移动端接入地址</h2>
+            <p>在 iOS / Android App 的「设置」页填入当前后端地址即可联动。</p>
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="endpoint-box" id="endpointBox">
+            本机地址：http://localhost:3001<br />
+            真机调试请填写电脑局域网 IP，例如 http://192.168.x.x:3001
+          </div>
+          <p style="font-size: 12px; color: var(--ink-muted);">
+            未配置高德 Key 或 AI Token 时，服务端会自动启用内置城市精选数据与本地顺路算法，方便先完整体验 App 功能。
+          </p>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2>近期请求与调度日志</h2>
+            <p>实时记录定位查询、AI 规划与配置变更。</p>
+          </div>
+          <button class="btn-secondary" id="refreshLogsBtn" style="padding: 6px 10px; font-size: 12px;">刷新</button>
+        </div>
+        <div id="logList" class="log-list">
+          <div class="log-item"><span class="log-text" style="color: var(--ink-muted);">暂无日志记录</span></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    let presets = {};
+    let adminPassword = sessionStorage.getItem('wander_admin_pwd') || '';
+
+    async function adminFetch(url, options = {}) {
+      const headers = { ...(options.headers || {}) };
+      if (adminPassword) headers['x-admin-password'] = adminPassword;
+      const res = await fetch(url, { ...options, headers });
+      if (res.status === 401) {
+        const pwd = window.prompt('请输入后台管理密码 (ADMIN_PASSWORD)：');
+        if (pwd !== null) {
+          adminPassword = pwd;
+          sessionStorage.setItem('wander_admin_pwd', pwd);
+          return adminFetch(url, options);
+        }
+      }
+      return res;
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      setTimeout(() => el.classList.remove('show'), 2600);
+    }
+
+    function setPill(id, ok, okText, warnText) {
+      const el = document.getElementById(id);
+      el.className = 'pill ' + (ok ? 'ok' : 'warn');
+      el.innerHTML = `<span class="dot"></span>${ok ? okText : warnText}`;
+    }
+
+    async function loadConfig() {
+      const res = await adminFetch('/api/admin/config');
+      const data = await res.json();
+      if (!data.ok) return;
+      const c = data.config;
+      presets = c.presets || {};
+
+      document.getElementById('aiProvider').value = c.ai.provider || 'deepseek';
+      document.getElementById('aiBaseUrl').value = c.ai.baseUrl || '';
+      document.getElementById('aiModel').value = c.ai.model || '';
+      document.getElementById('aiApiKey').value = c.ai.apiKeyMasked || '';
+      document.getElementById('aiTemp').value = c.ai.temperature ?? 0.7;
+      document.getElementById('aiPromptExtra').value = c.ai.systemPromptExtra || '';
+      document.getElementById('aiKeyState').textContent = c.ai.hasApiKey ? '已安全保存' : '未填写';
+
+      document.getElementById('amapWebKey').value = c.amap.webServiceKeyMasked || '';
+      document.getElementById('amapJsKey').value = c.amap.jsApiKeyMasked || '';
+      document.getElementById('amapJsSecurity').value = c.amap.jsSecurityCodeMasked || '';
+      document.getElementById('amapRadius').value = c.amap.defaultRadiusMeters || 5000;
+      document.getElementById('defaultStride').value = c.planner.defaultStrideCm || 72;
+
+      document.getElementById('amapWebKeyState').textContent = c.amap.hasWebServiceKey ? '已安全保存' : '未填写';
+      document.getElementById('amapJsKeyState').textContent = c.amap.hasJsApiKey ? '已安全保存' : '未填写';
+      document.getElementById('amapJsSecState').textContent = c.amap.hasJsSecurityCode ? '已安全保存' : '未填写';
+
+      setPill('aiStatusPill', c.ai.hasApiKey, `AI 已就绪 (${c.ai.model || '已配置'})`, 'AI 未配置（使用本地规划）');
+      setPill('amapStatusPill', c.amap.hasWebServiceKey, '高德地图已接入', '高德 Key 未配置（演示模式）');
+
+      document.getElementById('endpointBox').innerHTML =
+        `当前后台地址：${window.location.origin}<br/>移动端 API 根路径：${window.location.origin}<br/>真机调试请将 localhost 替换为电脑局域网 IP`;
+    }
+
+    function collectPayload() {
+      return {
+        ai: {
+          provider: document.getElementById('aiProvider').value,
+          baseUrl: document.getElementById('aiBaseUrl').value.trim(),
+          model: document.getElementById('aiModel').value.trim(),
+          apiKey: document.getElementById('aiApiKey').value.trim(),
+          temperature: parseFloat(document.getElementById('aiTemp').value) || 0.7,
+          systemPromptExtra: document.getElementById('aiPromptExtra').value.trim(),
+        },
+        amap: {
+          webServiceKey: document.getElementById('amapWebKey').value.trim(),
+          jsApiKey: document.getElementById('amapJsKey').value.trim(),
+          jsSecurityCode: document.getElementById('amapJsSecurity').value.trim(),
+          defaultRadiusMeters: parseInt(document.getElementById('amapRadius').value, 10) || 5000,
+        },
+        planner: {
+          defaultStrideCm: parseInt(document.getElementById('defaultStride').value, 10) || 72,
+        },
+      };
+    }
+
+    async function saveConfig() {
+      const res = await adminFetch('/api/admin/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(collectPayload()),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        showToast('配置已保存并立即生效');
+        await loadConfig();
+        await loadLogs();
+      } else {
+        showToast('保存失败：' + (data.error || '未知错误'));
+      }
+    }
+
+    async function loadLogs() {
+      const res = await adminFetch('/api/admin/logs');
+      const data = await res.json();
+      const box = document.getElementById('logList');
+      if (!data.ok || !data.logs.length) {
+        box.innerHTML = '<div class="log-item"><span class="log-text" style="color: var(--ink-muted);">暂无日志记录</span></div>';
+        return;
+      }
+      box.innerHTML = data.logs
+        .map((l) => {
+          const t = new Date(l.timestamp).toLocaleTimeString('zh-CN', { hour12: false });
+          return `
+            <div class="log-item">
+              <div class="log-meta">
+                <span class="log-tag ${l.status === 'error' ? 'error' : ''}">${l.type}</span>
+                <span>${t}</span>
+              </div>
+              <div class="log-text">${l.summary}</div>
+            </div>
+          `;
+        })
+        .join('');
+    }
+
+    document.getElementById('aiProvider').addEventListener('change', (e) => {
+      const preset = presets[e.target.value];
+      if (preset && e.target.value !== 'custom') {
+        document.getElementById('aiBaseUrl').value = preset.baseUrl;
+        document.getElementById('aiModel').value = preset.defaultModel;
+      }
+    });
+
+    document.getElementById('saveAllBtn').addEventListener('click', saveConfig);
+    document.getElementById('saveAmapBtn').addEventListener('click', saveConfig);
+    document.getElementById('refreshLogsBtn').addEventListener('click', loadLogs);
+
+    document.getElementById('testAiBtn').addEventListener('click', async () => {
+      const btn = document.getElementById('testAiBtn');
+      const box = document.getElementById('aiTestResult');
+      btn.disabled = true;
+      btn.textContent = '测试中...';
+      try {
+        const res = await adminFetch('/api/admin/test-ai', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ai: collectPayload().ai }),
+        });
+        const data = await res.json();
+        box.className = 'test-result show ' + (data.ok ? 'ok' : 'err');
+        box.textContent = data.message;
+        await loadLogs();
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '测试 AI 连通性';
+      }
+    });
+
+    document.getElementById('testAmapBtn').addEventListener('click', async () => {
+      const btn = document.getElementById('testAmapBtn');
+      const box = document.getElementById('amapTestResult');
+      btn.disabled = true;
+      btn.textContent = '测试中...';
+      try {
+        const res = await adminFetch('/api/admin/test-amap', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ webServiceKey: document.getElementById('amapWebKey').value.trim() }),
+        });
+        const data = await res.json();
+        box.className = 'test-result show ' + (data.ok ? 'ok' : 'err');
+        box.textContent = data.message;
+        await loadLogs();
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '测试高德 API';
+      }
+    });
+
+    loadConfig();
+    loadLogs();
+  </script>
+</body>
+</html>

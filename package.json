@@ -1,0 +1,14 @@
+{
+  "name": "wander-step-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "步履寻味 (WanderStep) - 跨平台 GPS 必吃榜/景点 AI 路线规划与步数统计应用",
+  "scripts": {
+    "server": "npm --prefix server start",
+    "server:dev": "npm --prefix server run dev",
+    "mobile": "npm --prefix mobile start",
+    "mobile:ios": "npm --prefix mobile run ios",
+    "mobile:android": "npm --prefix mobile run android",
+    "mobile:web": "npm --prefix mobile run web"
+  }
+}

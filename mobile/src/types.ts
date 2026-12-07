@@ -1,0 +1,93 @@
+export type PoiCategory = 'food' | 'attraction';
+
+export type IntensityMode = 'high' | 'balanced' | 'relaxed' | 'foodie';
+
+export interface PoiExternalLinks {
+  xiaohongshuApp: string;
+  xiaohongshuWeb: string;
+  dianpingApp: string;
+  dianpingWeb: string;
+}
+
+export interface Poi {
+  id: string;
+  name: string;
+  category: PoiCategory;
+  badge: string;
+  rating: number;
+  avgPrice: number;
+  address: string;
+  tel?: string;
+  businessArea?: string;
+  tags: string[];
+  signature: string;
+  imageUrl?: string;
+  photos?: string[];
+  lat: number;
+  lng: number;
+  distanceMeters: number;
+  estimatedWalkSteps: number;
+  links?: PoiExternalLinks;
+}
+
+export interface LocationInfo {
+  lat: number;
+  lng: number;
+  city: string;
+  district: string;
+  address: string;
+  isSimulated: boolean;
+}
+
+export interface PlanStop extends Poi {
+  order: number;
+  arrivalTime: string;
+  departureTime: string;
+  stayMinutes: number;
+  transitMode?: 'walk' | 'subway' | 'taxi';
+  needsSubway?: boolean;
+  transitDistanceMeters?: number;
+  transitLabel?: string;
+  transitAdvice?: string;
+  walkFromPrevMeters: number;
+  walkFromPrevMinutes: number;
+  walkFromPrevSteps: number;
+  venueExploreSteps: number;
+  segmentTotalSteps: number;
+  highlight: string;
+  tip: string;
+}
+
+export interface RoutePlan {
+  id: string;
+  title: string;
+  summary: string;
+  paceAdvice: string;
+  city: string;
+  intensity: IntensityMode;
+  intensityLabel: string;
+  aiPowered: boolean;
+  aiError?: string | null;
+  createdAt: string;
+  metrics: {
+    totalStops: number;
+    foodCount: number;
+    spotCount: number;
+    totalWalkMeters: number;
+    totalWalkKm: number;
+    totalWalkMinutes: number;
+    totalEstimatedSteps: number;
+    totalDistanceWithExploreKm: number;
+    estimatedCalories: number;
+    strideCm: number;
+  };
+  stops: PlanStop[];
+}
+
+export interface ClientConfig {
+  aiConfigured: boolean;
+  amapConfigured: boolean;
+  amapJsApiKey: string;
+  amapJsSecurityCode: string;
+  defaultStrideCm: number;
+}

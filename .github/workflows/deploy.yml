@@ -84,6 +84,9 @@ jobs:
             chmod 600 .env
           fi
 
+          # Compose must use the persisted credentials after initialization.
+          unset POSTGRES_PASSWORD ADMIN_PASSWORD
+
           if docker compose version >/dev/null 2>&1; then
             COMPOSE_CMD="docker compose"
           elif command -v docker-compose >/dev/null 2>&1; then

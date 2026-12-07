@@ -7,6 +7,7 @@ import {
   IntensityMode,
   Poi,
   RoutePlan,
+  StrideProfile,
   VisitedSpot,
 } from '../types';
 
@@ -162,6 +163,7 @@ export async function fetchCloudSyncState(deviceId: string): Promise<{ state: Cl
 export async function uploadCloudSyncPayload(body: {
   deviceId: string;
   strideCm: number;
+  strideProfile?: StrideProfile | null;
   dailySteps?: Record<string, DailyStepRecord> | DailyStepRecord[];
   visitedSpots?: VisitedSpot[];
   removedVisitedKeys?: string[];

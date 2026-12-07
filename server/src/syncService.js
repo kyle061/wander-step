@@ -117,9 +117,19 @@ export async function getCloudSyncState(deviceId = 'default') {
     }
   }
 
+  let strideProfile = null;
+  if (sessionRow?.stride_profile_json) {
+    try {
+      strideProfile = JSON.parse(sessionRow.stride_profile_json);
+    } catch {
+      strideProfile = null;
+    }
+  }
+
   return {
     deviceId: safeId,
-    strideCm: Number(sessionRow?.stride_cm || 72),
+    strideCm: Number(strideProfile?.strideCm || sessionRow?.stride_cm || 72),
+    strideProfile,
     visitedSpots,
     dailySteps,
     dailyStepsHistory,
@@ -365,13 +375,19 @@ export async function uploadCloudSync(payload = {}) {
       ? todayKey
       : existingSession?.last_daily_auto_sync_date || null;
 
+  let nextStrideProfileJson = existingSession?.stride_profile_json || null;
+  if (payload.strideProfile && typeof payload.strideProfile === 'object') {
+    nextStrideProfileJson = JSON.stringify(payload.strideProfile);
+  }
+
   await execute(
     `INSERT INTO device_sessions (
-      device_id, stride_cm, active_session_json, last_synced_at,
+      device_id, stride_cm, stride_profile_json, active_session_json, last_synced_at,
       last_daily_auto_sync_date, updated_at
-    ) VALUES ($1, $2, $3, $4, $5, $6)
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7)
     ON CONFLICT (device_id) DO UPDATE SET
       stride_cm = EXCLUDED.stride_cm,
+      stride_profile_json = EXCLUDED.stride_profile_json,
       active_session_json = EXCLUDED.active_session_json,
       last_synced_at = EXCLUDED.last_synced_at,
       last_daily_auto_sync_date = EXCLUDED.last_daily_auto_sync_date,
@@ -379,6 +395,7 @@ export async function uploadCloudSync(payload = {}) {
     [
       deviceId,
       effectiveStride,
+      nextStrideProfileJson,
       nextActiveSessionJson,
       nowIso,
       nextDailyDawnDate,

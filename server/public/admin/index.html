@@ -382,15 +382,12 @@
             </div>
           </div>
 
-          <div class="grid-2">
-            <div class="field">
-              <label for="amapRadius">默认搜索半径（米）</label>
-              <input id="amapRadius" type="number" min="500" max="20000" step="500" value="5000" />
-            </div>
-            <div class="field">
-              <label for="defaultStride">默认步幅（厘米 / 步）</label>
-              <input id="defaultStride" type="number" min="45" max="100" step="1" value="72" />
-            </div>
+          <div class="field">
+            <label for="amapRadius">
+              默认搜索半径（米）
+              <span class="hint">个人步长由移动端调用健康权限自动比对历史记录校准，无需手动填写</span>
+            </label>
+            <input id="amapRadius" type="number" min="500" max="20000" step="500" value="5000" />
           </div>
 
           <div id="amapTestResult" class="test-result"></div>
@@ -491,7 +488,6 @@
       document.getElementById('amapJsKey').value = c.amap.jsApiKeyMasked || '';
       document.getElementById('amapJsSecurity').value = c.amap.jsSecurityCodeMasked || '';
       document.getElementById('amapRadius').value = c.amap.defaultRadiusMeters || 5000;
-      document.getElementById('defaultStride').value = c.planner.defaultStrideCm || 72;
 
       document.getElementById('amapWebKeyState').textContent = c.amap.hasWebServiceKey ? '已安全保存' : '未填写';
       document.getElementById('amapJsKeyState').textContent = c.amap.hasJsApiKey ? '已安全保存' : '未填写';
@@ -519,9 +515,6 @@
           jsApiKey: document.getElementById('amapJsKey').value.trim(),
           jsSecurityCode: document.getElementById('amapJsSecurity').value.trim(),
           defaultRadiusMeters: parseInt(document.getElementById('amapRadius').value, 10) || 5000,
-        },
-        planner: {
-          defaultStrideCm: parseInt(document.getElementById('defaultStride').value, 10) || 72,
         },
       };
     }

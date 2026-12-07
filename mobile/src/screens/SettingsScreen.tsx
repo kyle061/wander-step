@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   Linking,
   Modal,
@@ -15,16 +16,18 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Location from 'expo-location';
 import { Pedometer } from 'expo-sensors';
 import { Ionicons } from '@expo/vector-icons';
-import { ClientConfig } from '../types';
+import { ClientConfig, StrideProfile } from '../types';
 import { getServerUrl, setServerUrl } from '../services/api';
 import { theme } from '../theme';
 
 interface Props {
   clientConfig: ClientConfig | null;
   strideCm: number;
+  strideProfile: StrideProfile;
+  calibratingStride: boolean;
   lastSyncedAt: string | null;
   visitedCount: number;
-  onChangeStride: (cm: number) => void;
+  onCalibrateStride: () => Promise<void>;
   onReloadBackend: () => Promise<void>;
 }
 
@@ -34,9 +37,11 @@ const STORAGE_STEP_ALERT_KEY = '@wander_step:step_goal_alert';
 export function SettingsScreen({
   clientConfig,
   strideCm,
+  strideProfile,
+  calibratingStride,
   lastSyncedAt,
   visitedCount,
-  onChangeStride,
+  onCalibrateStride,
   onReloadBackend,
 }: Props) {
   const [urlInput, setUrlInput] = useState('http://localhost:3001');
@@ -257,23 +262,65 @@ export function SettingsScreen({
         </Pressable>
       </View>
 
-      {/* Section 2: Stride Calibration */}
-      <Text style={styles.groupHeader}>步数与出行偏好</Text>
+      {/* Section 2: Automatic Health-Calibrated Personal Stride (No Manual Input) */}
+      <Text style={styles.groupHeader}>个人步长（健康记录自动校准）</Text>
       <View style={styles.cardPadded}>
-        <Text style={styles.title}>个人步幅校准</Text>
-        <Text style={styles.sub}>一般成年人步行步幅约 65 - 78 厘米，调整后将同步优化所有路线步数估算。</Text>
-        <View style={styles.stepperRow}>
-          <Pressable style={styles.stepBtn} onPress={() => onChangeStride(Math.max(50, strideCm - 2))}>
-            <Ionicons name="remove" size={20} color={theme.colors.ink} />
-          </Pressable>
-          <View style={styles.strideCenter}>
-            <Text style={styles.strideValue}>{strideCm} cm</Text>
-            <Text style={styles.strideHint}>每 1 公里约 {Math.round(1000 / (strideCm / 100)).toLocaleString()} 步</Text>
+        <View style={styles.strideHeaderRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.title}>健康历史自动步长比对</Text>
+            <Text style={styles.sub}>
+              无需手动填写，系统调用健康权限读取历史步数与步行距离，自动为本人计算专属步长。
+            </Text>
           </View>
-          <Pressable style={styles.stepBtn} onPress={() => onChangeStride(Math.min(95, strideCm + 2))}>
-            <Ionicons name="add" size={20} color={theme.colors.ink} />
-          </Pressable>
+          <View
+            style={[
+              styles.statusBadge,
+              strideProfile.source !== 'default' ? styles.badgeOk : styles.badgeWarn,
+            ]}
+          >
+            <Text
+              style={[
+                styles.statusBadgeText,
+                strideProfile.source !== 'default' ? styles.badgeOkText : styles.badgeWarnText,
+              ]}
+            >
+              {strideProfile.source === 'health_connect'
+                ? '健康历史已校准'
+                : strideProfile.source === 'apple_health'
+                  ? 'Apple 健康已校准'
+                  : strideProfile.source === 'motion_gps'
+                    ? '步行轨迹已校准'
+                    : '待授权校准'}
+            </Text>
+          </View>
         </View>
+
+        <View style={styles.autoStrideBox}>
+          <Text style={styles.strideValue}>{strideCm} cm</Text>
+          <Text style={styles.strideHint}>
+            每 1 公里约 {Math.round(1000 / (strideCm / 100)).toLocaleString()} 步
+          </Text>
+          <Text style={styles.strideDetail}>{strideProfile.statusMessage}</Text>
+        </View>
+
+        <Pressable
+          style={styles.calibrateBtn}
+          onPress={onCalibrateStride}
+          disabled={calibratingStride}
+        >
+          {calibratingStride ? (
+            <ActivityIndicator size="small" color="#fff" />
+          ) : (
+            <>
+              <Ionicons name="heart-outline" size={16} color="#fff" />
+              <Text style={styles.calibrateBtnText}>
+                {strideProfile.permissionStatus === 'granted'
+                  ? '重新从健康历史比对步长'
+                  : '授权健康权限并自动比对步长'}
+              </Text>
+            </>
+          )}
+        </Pressable>
       </View>
 
       {/* Section 3: General, Privacy & About */}
@@ -522,27 +569,39 @@ const styles = StyleSheet.create({
   },
   secondaryBtnText: { color: theme.colors.ink, fontSize: 13, fontWeight: '700' },
   msg: { fontSize: 12, color: theme.colors.inkSecondary, textAlign: 'center' },
-  stepperRow: {
+  strideHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  autoStrideBox: {
+    alignItems: 'center',
+    backgroundColor: theme.colors.bg,
+    paddingVertical: 14,
+    paddingHorizontal: 12,
+    borderRadius: theme.radius.md,
+    gap: 4,
+  },
+  strideValue: { fontSize: 26, fontWeight: '800', color: theme.colors.ink },
+  strideHint: { fontSize: 12, color: theme.colors.inkSecondary, fontWeight: '600' },
+  strideDetail: {
+    fontSize: 11.5,
+    color: theme.colors.inkMuted,
+    textAlign: 'center',
+    lineHeight: 16,
+    marginTop: 2,
+  },
+  calibrateBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: theme.colors.bg,
-    padding: 12,
-    borderRadius: theme.radius.md,
-  },
-  stepBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: theme.colors.surface,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    alignItems: 'center',
     justifyContent: 'center',
+    gap: 6,
+    backgroundColor: theme.colors.spot,
+    paddingVertical: 11,
+    borderRadius: theme.radius.sm,
   },
-  strideCenter: { alignItems: 'center' },
-  strideValue: { fontSize: 22, fontWeight: '800', color: theme.colors.ink },
-  strideHint: { fontSize: 11.5, color: theme.colors.inkMuted, marginTop: 2 },
+  calibrateBtnText: { color: '#fff', fontSize: 13, fontWeight: '700' },
   modalBackdrop: {
     flex: 1,
     backgroundColor: 'rgba(28,25,23,0.5)',

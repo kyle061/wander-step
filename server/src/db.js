@@ -33,6 +33,7 @@ const SCHEMA_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS device_sessions (
     device_id TEXT PRIMARY KEY,
     stride_cm INTEGER NOT NULL DEFAULT 72,
+    stride_profile_json TEXT,
     active_session_json TEXT,
     last_synced_at TEXT,
     last_daily_auto_sync_date TEXT,
@@ -121,6 +122,12 @@ const SCHEMA_STATEMENTS = [
 async function runMigrations() {
   for (const stmt of SCHEMA_STATEMENTS) {
     await execute(stmt);
+  }
+  // Safe additive column migration for existing databases
+  try {
+    await execute('ALTER TABLE device_sessions ADD COLUMN stride_profile_json TEXT');
+  } catch {
+    // Column already exists
   }
 }
 

@@ -8,9 +8,11 @@ import {
   DailyStepRecord,
   Poi,
   RoutePlan,
+  StrideProfile,
   VisitedSpot,
 } from '../types';
 import { fetchCloudSyncState, uploadCloudSyncPayload } from './api';
+import { loadLocalStrideProfile, saveLocalStrideProfile } from './strideCalibrationService';
 
 export const WANDER_STEP_AUTO_SYNC_TASK = 'WANDER_STEP_AUTO_SYNC_TASK';
 
@@ -487,6 +489,7 @@ function mergePlans(local: RoutePlan[], remote: RoutePlan[]): RoutePlan[] {
 
 export interface HydratedCloudData {
   deviceId: string;
+  strideProfile: StrideProfile;
   visitedSpots: VisitedSpot[];
   dailySteps: Record<string, DailyStepRecord>;
   savedPlans: RoutePlan[];
@@ -495,16 +498,19 @@ export interface HydratedCloudData {
 }
 
 export async function loadLocalSnapshot(): Promise<HydratedCloudData> {
-  const [deviceId, visitedSpots, dailySteps, savedPlans, activeSession, meta] = await Promise.all([
-    getOrCreateDeviceId(),
-    loadLocalVisitedSpots(),
-    loadLocalDailyStepsHistory(),
-    loadLocalSavedPlans(),
-    loadLocalActiveSession(),
-    loadSyncMeta(),
-  ]);
+  const [deviceId, strideProfile, visitedSpots, dailySteps, savedPlans, activeSession, meta] =
+    await Promise.all([
+      getOrCreateDeviceId(),
+      loadLocalStrideProfile(),
+      loadLocalVisitedSpots(),
+      loadLocalDailyStepsHistory(),
+      loadLocalSavedPlans(),
+      loadLocalActiveSession(),
+      loadSyncMeta(),
+    ]);
   return {
     deviceId,
+    strideProfile,
     visitedSpots,
     dailySteps,
     savedPlans,
@@ -533,7 +539,17 @@ export async function hydrateFromCloud(): Promise<HydratedCloudData> {
           : remote.activeSession
         : local.activeSession || remote.activeSession || null;
 
+    const mergedStride =
+      remote.strideProfile &&
+      (remote.strideProfile.sampleCount > local.strideProfile.sampleCount ||
+        (remote.strideProfile.calibratedAt &&
+          String(remote.strideProfile.calibratedAt) > String(local.strideProfile.calibratedAt || '')))
+        ? remote.strideProfile
+        : local.strideProfile;
+
     await Promise.all([
+      saveLocalStrideProfile(mergedStride),
+      saveLocalStrideCm(mergedStride.strideCm),
       saveLocalVisitedSpots(mergedVisited),
       AsyncStorage.setItem(KEY_DAILY_STEPS_HISTORY, JSON.stringify(mergedSteps)),
       AsyncStorage.setItem(KEY_SAVED_PLANS, JSON.stringify(mergedPlans)),
@@ -545,6 +561,7 @@ export async function hydrateFromCloud(): Promise<HydratedCloudData> {
 
     return {
       deviceId: local.deviceId,
+      strideProfile: mergedStride,
       visitedSpots: mergedVisited,
       dailySteps: mergedSteps,
       savedPlans: mergedPlans,
@@ -573,7 +590,8 @@ export async function performCloudUpload(
 
       const res = await uploadCloudSyncPayload({
         deviceId: local.deviceId,
-        strideCm,
+        strideCm: local.strideProfile.strideCm || strideCm,
+        strideProfile: local.strideProfile,
         dailySteps: local.dailySteps,
         visitedSpots: local.visitedSpots,
         removedVisitedKeys: meta.removedVisitedKeys,
@@ -606,6 +624,7 @@ export async function performCloudUpload(
 
       return {
         deviceId: local.deviceId,
+        strideProfile: local.strideProfile,
         visitedSpots: mergedVisited,
         dailySteps: mergedSteps,
         savedPlans: mergedPlans,

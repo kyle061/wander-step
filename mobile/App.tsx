@@ -13,6 +13,7 @@ import {
   IntensityMode,
   Poi,
   RoutePlan,
+  StrideProfile,
   VisitedSpot,
 } from './src/types';
 import {
@@ -23,9 +24,9 @@ import {
 } from './src/services/api';
 import {
   findVisitedSpotMatch,
+  haversineMeters,
   hydrateFromCloud,
   loadLocalSnapshot,
-  loadLocalStrideCm,
   performCloudUpload,
   recordVisitedSpotLocal,
   registerAutoBackgroundSync,
@@ -34,6 +35,11 @@ import {
   saveLocalStrideCm,
   upsertLocalDailySteps,
 } from './src/services/cloudSyncService';
+import {
+  calibratePersonalStride,
+  createDefaultStrideProfile,
+  recordWalkingMotionSample,
+} from './src/services/strideCalibrationService';
 import {
   getNextUncompletedStop,
   processLocationForActiveRoute,
@@ -60,7 +66,9 @@ type TabKey = 'explore' | 'planner' | 'steps' | 'settings';
 function MainApp() {
   const [activeTab, setActiveTab] = useState<TabKey>('explore');
   const [clientConfig, setClientConfig] = useState<ClientConfig | null>(null);
-  const [strideCm, setStrideCm] = useState<number>(72);
+  const [strideProfile, setStrideProfile] = useState<StrideProfile>(createDefaultStrideProfile());
+  const [calibratingStride, setCalibratingStride] = useState<boolean>(false);
+  const strideCm = strideProfile.strideCm;
 
   const {
     location,
@@ -108,6 +116,7 @@ function MainApp() {
   const stepsRef = useRef<number>(currentSteps);
   const locationRef = useRef(location);
   const idleSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const walkAnchorRef = useRef<{ lat: number; lng: number; steps: number; ts: number } | null>(null);
 
   useEffect(() => {
     stepsRef.current = currentSteps;
@@ -146,42 +155,38 @@ function MainApp() {
     }, 15000);
   }, []);
 
-  const handleChangeStride = useCallback(
-    (cm: number) => {
-      setStrideCm(cm);
-      saveLocalStrideCm(cm).catch(() => {});
+  const handleCalibrateStride = useCallback(async () => {
+    setCalibratingStride(true);
+    try {
+      const next = await calibratePersonalStride(true);
+      setStrideProfile(next);
+      await saveLocalStrideCm(next.strideCm);
       scheduleIdleCloudUpload();
-    },
-    [scheduleIdleCloudUpload]
-  );
+    } finally {
+      setCalibratingStride(false);
+    }
+  }, [scheduleIdleCloudUpload]);
 
   const loadConfig = useCallback(async () => {
     try {
       const cfg = await fetchClientConfig();
       setClientConfig(cfg);
-      const localStride = await loadLocalStrideCm();
-      if (localStride) {
-        setStrideCm(localStride);
-      } else if (cfg.defaultStrideCm) {
-        setStrideCm(cfg.defaultStrideCm);
-      }
     } catch {
       // Backend might not be reachable yet
     }
   }, []);
 
-  // Hydrate local + cloud history, register daily dawn / idle background sync & resume active route
+  // Hydrate local + cloud history, auto-calibrate personal stride from health history,
+  // register daily dawn / idle background sync & resume active route
   useEffect(() => {
     let mounted = true;
     initNotifications().catch(() => {});
     registerAutoBackgroundSync().catch(() => {});
 
     async function bootstrapCloudState() {
-      const localStride = await loadLocalStrideCm();
-      if (mounted) setStrideCm(localStride);
-
       const local = await loadLocalSnapshot();
       if (mounted) {
+        setStrideProfile(local.strideProfile);
         setVisitedSpots(local.visitedSpots);
         setDailyStepsMap(local.dailySteps);
         setSavedPlans(local.savedPlans);
@@ -197,10 +202,28 @@ function MainApp() {
 
       const hydrated = await hydrateFromCloud();
       if (!mounted) return;
+      setStrideProfile(hydrated.strideProfile);
       setVisitedSpots(hydrated.visitedSpots);
       setDailyStepsMap(hydrated.dailySteps);
       setSavedPlans(hydrated.savedPlans);
       setLastSyncedAt(hydrated.lastSyncedAt);
+
+      // Silently compare Health Connect / Apple Health 30-day history to auto-calibrate stride
+      calibratePersonalStride(false)
+        .then((calibrated) => {
+          if (!mounted) return;
+          if (
+            calibrated.sampleCount > 0 ||
+            hydrated.strideProfile.sampleCount === 0
+          ) {
+            setStrideProfile(calibrated);
+            saveLocalStrideCm(calibrated.strideCm).catch(() => {});
+            if (calibrated.strideCm !== hydrated.strideProfile.strideCm) {
+              scheduleIdleCloudUpload();
+            }
+          }
+        })
+        .catch(() => {});
 
       if (hydrated.activeSession?.isActive) {
         setActiveSession(hydrated.activeSession);
@@ -220,7 +243,7 @@ function MainApp() {
       mounted = false;
       if (idleSyncTimerRef.current) clearTimeout(idleSyncTimerRef.current);
     };
-  }, []);
+  }, [scheduleIdleCloudUpload]);
 
   // Subscribe to background / foreground active-route auto check-in events
   useEffect(() => {
@@ -327,6 +350,57 @@ function MainApp() {
               pos.coords.longitude,
               stepsRef.current
             ).catch(() => {});
+
+            // Passive walking stride calibration fallback using GPS distance / pedometer steps
+            if ((pos.coords.accuracy ?? 999) <= 30) {
+              const nowTs = Date.now();
+              const anchor = walkAnchorRef.current;
+              if (!anchor) {
+                walkAnchorRef.current = {
+                  lat: pos.coords.latitude,
+                  lng: pos.coords.longitude,
+                  steps: stepsRef.current,
+                  ts: nowTs,
+                };
+              } else {
+                const dist = haversineMeters(
+                  anchor.lat,
+                  anchor.lng,
+                  pos.coords.latitude,
+                  pos.coords.longitude
+                );
+                const stepsDelta = stepsRef.current - anchor.steps;
+                const durationSec = (nowTs - anchor.ts) / 1000;
+                if (dist >= 40 && stepsDelta >= 45 && durationSec >= 25) {
+                  walkAnchorRef.current = {
+                    lat: pos.coords.latitude,
+                    lng: pos.coords.longitude,
+                    steps: stepsRef.current,
+                    ts: nowTs,
+                  };
+                  recordWalkingMotionSample({
+                    distanceMeters: dist,
+                    stepsDelta,
+                    durationSeconds: durationSec,
+                  })
+                    .then((updatedProfile) => {
+                      if (updatedProfile) {
+                        setStrideProfile(updatedProfile);
+                        saveLocalStrideCm(updatedProfile.strideCm).catch(() => {});
+                        scheduleIdleCloudUpload();
+                      }
+                    })
+                    .catch(() => {});
+                } else if (durationSec > 180) {
+                  walkAnchorRef.current = {
+                    lat: pos.coords.latitude,
+                    lng: pos.coords.longitude,
+                    steps: stepsRef.current,
+                    ts: nowTs,
+                  };
+                }
+              }
+            }
           }
         );
       } catch {
@@ -673,13 +747,16 @@ function MainApp() {
           <SettingsScreen
             clientConfig={clientConfig}
             strideCm={strideCm}
+            strideProfile={strideProfile}
+            calibratingStride={calibratingStride}
             lastSyncedAt={lastSyncedAt}
             visitedCount={visitedSpots.length}
-            onChangeStride={handleChangeStride}
+            onCalibrateStride={handleCalibrateStride}
             onReloadBackend={async () => {
               await loadConfig();
               await loadNearby();
               const synced = await hydrateFromCloud();
+              setStrideProfile(synced.strideProfile);
               setVisitedSpots(synced.visitedSpots);
               setDailyStepsMap(synced.dailySteps);
               setSavedPlans(synced.savedPlans);

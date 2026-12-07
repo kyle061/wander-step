@@ -136,9 +136,37 @@ export interface ActiveRouteSession {
   updatedAt: string;
 }
 
+export type StrideCalibrationSource =
+  | 'health_connect'
+  | 'apple_health'
+  | 'motion_gps'
+  | 'default';
+
+export interface StrideCalibrationSample {
+  date: string;
+  steps: number;
+  distanceMeters: number;
+  strideCm: number;
+  source: StrideCalibrationSource;
+}
+
+export interface StrideProfile {
+  strideCm: number;
+  source: StrideCalibrationSource;
+  permissionStatus: 'granted' | 'denied' | 'unavailable' | 'undetermined';
+  comparedDays: number;
+  sampleCount: number;
+  totalMatchedMeters: number;
+  totalMatchedSteps: number;
+  statusMessage: string;
+  calibratedAt: string | null;
+  samples?: StrideCalibrationSample[];
+}
+
 export interface CloudSyncState {
   deviceId: string;
   strideCm: number;
+  strideProfile?: StrideProfile | null;
   visitedSpots: VisitedSpot[];
   dailySteps: Record<string, DailyStepRecord>;
   dailyStepsHistory: DailyStepRecord[];

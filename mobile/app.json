@@ -30,6 +30,7 @@
         "NSLocationAlwaysAndWhenInUseUsageDescription": "步履寻味需要在后台持续获取您的位置，以便在开启已规划路线后保持后台运行、到达景点时自动打卡，并在灵动岛或通知栏展示行程进度。",
         "NSLocationAlwaysUsageDescription": "步履寻味需要在后台获取您的位置，以便行程后台运行与到达景点自动打卡。",
         "NSMotionUsageDescription": "步履寻味需要读取您的运动与健身步数，以统计今日已走步数并估算当前路线还需步行多少步。",
+        "NSHealthShareUsageDescription": "步履寻味需要读取您的历史步数与步行距离记录，以自动比对并校准您的个人专属步长，无需手动填写。",
         "UIBackgroundModes": [
           "location",
           "fetch"
@@ -74,7 +75,7 @@
     },
     "android": {
       "package": "com.wanderstep.app",
-      "versionCode": 2,
+      "versionCode": 3,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#C85A32"
@@ -94,7 +95,10 @@
         "android.permission.ACCESS_BACKGROUND_LOCATION",
         "android.permission.FOREGROUND_SERVICE",
         "android.permission.FOREGROUND_SERVICE_LOCATION",
-        "android.permission.POST_NOTIFICATIONS"
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.health.READ_STEPS",
+        "android.permission.health.READ_DISTANCE",
+        "android.permission.health.READ_HEALTH_DATA_HISTORY"
       ]
     },
     "web": {
@@ -123,11 +127,14 @@
         "expo-build-properties",
         {
           "android": {
+            "minSdkVersion": 26,
             "usesCleartextTraffic": true
           }
         }
       ],
       "expo-font",
+      "react-native-health-connect",
+      "./plugins/withHealthConnectSetup",
       "./plugins/withAmapQueries"
     ],
     "extra": {

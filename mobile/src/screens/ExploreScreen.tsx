@@ -13,7 +13,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import { LocationInfo, Poi, VisitedSpot } from '../types';
+import { LocationInfo, Poi, PoiSortMode, VisitedSpot } from '../types';
 import { GpsPermissionState } from '../hooks/useLocation';
 import { theme } from '../theme';
 import { openAmapNavigation } from '../components/RouteMapCard';
@@ -36,6 +36,8 @@ interface Props {
   loadingMorePois: boolean;
   hasMorePois: boolean;
   searchScope: 'nearby' | 'city';
+  sortBy: PoiSortMode;
+  emptyReason: string | null;
   destinationInput: string;
   resolvingDestination: boolean;
   destinationError: string | null;
@@ -43,6 +45,7 @@ interface Props {
   selectedPoiIds: string[];
   visitedSpots: VisitedSpot[];
   onChangeScope: (scope: 'nearby' | 'city') => void;
+  onChangeSortBy: (sort: PoiSortMode) => void;
   onChangeDestinationInput: (val: string) => void;
   onSubmitDestination: (val?: string) => void;
   onChangeSearchKeyword: (kw: string) => void;
@@ -79,6 +82,8 @@ export function ExploreScreen({
   loadingMorePois,
   hasMorePois,
   searchScope,
+  sortBy,
+  emptyReason,
   destinationInput,
   resolvingDestination,
   destinationError,
@@ -86,6 +91,7 @@ export function ExploreScreen({
   selectedPoiIds,
   visitedSpots,
   onChangeScope,
+  onChangeSortBy,
   onChangeDestinationInput,
   onSubmitDestination,
   onChangeSearchKeyword,
@@ -308,6 +314,37 @@ export function ExploreScreen({
           </Pressable>
         </View>
 
+        {/* Sort Bar: Default / High Rating / Most Popular (Local DB + AMap + Dianping) */}
+        <View style={styles.sortRow}>
+          <View style={styles.sortLabelWrap}>
+            <Ionicons name="swap-vertical-outline" size={13} color={theme.colors.inkMuted} />
+            <Text style={styles.sortLabel}>排序</Text>
+          </View>
+          {[
+            { key: 'default' as const, label: '综合推荐', icon: 'sparkles-outline' as const },
+            { key: 'rating' as const, label: '高评分', icon: 'star-outline' as const },
+            { key: 'popular' as const, label: '人多的', icon: 'flame-outline' as const },
+          ].map((opt) => {
+            const active = sortBy === opt.key;
+            return (
+              <Pressable
+                key={opt.key}
+                style={[styles.sortChip, active && styles.sortChipActive]}
+                onPress={() => onChangeSortBy(opt.key)}
+              >
+                <Ionicons
+                  name={opt.icon}
+                  size={12}
+                  color={active ? '#fff' : opt.key === 'popular' ? '#D97706' : theme.colors.accent}
+                />
+                <Text style={[styles.sortChipText, active && styles.sortChipTextActive]}>
+                  {opt.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
         {/* POI List */}
         {loadingPois ? (
           <GlassSurface style={styles.stateGlass} contentStyle={styles.loadingBox}>
@@ -323,7 +360,8 @@ export function ExploreScreen({
               <Ionicons name="compass-outline" size={30} color={theme.colors.accent} />
             </View>
             <Text style={styles.emptyTitle}>
-              {searchKeyword ? `暂未找到精准匹配的「${searchKeyword}」` : '当前区域暂无匹配推荐'}
+              {emptyReason ||
+                (searchKeyword ? `当前地区暂未找到符合「${searchKeyword}」条件的地点` : '当前区域暂无匹配推荐')}
             </Text>
             <Text style={styles.emptySub}>
               {searchScope === 'nearby'
@@ -460,6 +498,15 @@ export function ExploreScreen({
                         </View>
                       ))}
                     </View>
+
+                    {poi.popularity ? (
+                      <View style={styles.popularityStrip}>
+                        <Ionicons name="flame" size={12} color="#EA580C" />
+                        <Text style={styles.popularityText} numberOfLines={1}>
+                          {poi.popularity.displayText}
+                        </Text>
+                      </View>
+                    ) : null}
 
                     <View style={styles.poiFooter}>
                       <View style={styles.distInfo}>
@@ -1266,4 +1313,51 @@ const styles = StyleSheet.create({
   },
   cityGridText: { fontSize: 13, fontWeight: '700', color: theme.colors.ink },
   cityGridTextActive: { color: '#fff' },
+  sortRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    marginTop: -2,
+  },
+  sortLabelWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingRight: 2,
+  },
+  sortLabel: { fontSize: 11.5, fontWeight: '700', color: theme.colors.inkMuted },
+  sortChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: theme.radius.pill,
+    backgroundColor: 'rgba(255,255,255,0.88)',
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  sortChipActive: {
+    backgroundColor: theme.colors.accent,
+    borderColor: theme.colors.accent,
+  },
+  sortChipText: { fontSize: 11.5, fontWeight: '700', color: theme.colors.inkSecondary },
+  sortChipTextActive: { color: '#fff' },
+  popularityStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#FFF7ED',
+    borderWidth: 1,
+    borderColor: '#FFEDD5',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+  },
+  popularityText: {
+    flex: 1,
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#9A3412',
+  },
 });

@@ -7,6 +7,9 @@ import {
   DailyStepRecord,
   IntensityMode,
   Poi,
+  PoiMythSection,
+  PoiPopularity,
+  PoiSortMode,
   RoutePlan,
   StrideProfile,
   VisitedSpot,
@@ -79,24 +82,29 @@ export async function fetchNearby(params: {
   keyword?: string;
   scope?: 'nearby' | 'city';
   city?: string;
+  sort?: PoiSortMode;
   page?: number;
   pageSize?: number;
   strideCm?: number;
 }): Promise<{
   source: 'amap' | 'osm' | 'empty';
   scope?: 'nearby' | 'city';
+  sort?: PoiSortMode;
   page?: number;
+  totalCount?: number;
   hasMore?: boolean;
   location: { city: string; district: string; address: string };
   pois: Poi[];
+  emptyReason?: string;
   hint?: string;
 }> {
   const q = new URLSearchParams({
     lat: String(params.lat),
     lng: String(params.lng),
     scope: params.scope || 'nearby',
+    sort: params.sort || 'default',
     page: String(params.page || 1),
-    pageSize: String(params.pageSize || 15),
+    pageSize: String(params.pageSize || 25),
     strideCm: String(params.strideCm || 72),
   });
   if (params.keyword && params.keyword.trim()) {
@@ -118,12 +126,33 @@ export interface PoiRichDetail {
   tips: string;
   baikeMatched: boolean;
   aiEnhanced: boolean;
+  myths?: PoiMythSection;
+  nearbyAttractions?: Poi[];
+  nearbyScenicAreas?: Poi[];
+  popularity?: PoiPopularity;
 }
 
 export async function fetchPoiDetail(poi: Poi, city: string): Promise<{ detail: PoiRichDetail }> {
   return apiFetch('/api/poi-detail', {
     method: 'POST',
     body: JSON.stringify({ poi, city }),
+  });
+}
+
+export async function reportPoiCompletion(poi: {
+  id?: string;
+  name: string;
+  city?: string;
+  category?: string;
+}): Promise<{ popularity?: PoiPopularity }> {
+  return apiFetch('/api/poi/completion', {
+    method: 'POST',
+    body: JSON.stringify({
+      poiId: poi.id || '',
+      name: poi.name,
+      city: poi.city || '',
+      category: poi.category || 'attraction',
+    }),
   });
 }
 

@@ -12,6 +12,7 @@ import {
   ClientConfig,
   IntensityMode,
   Poi,
+  PoiSortMode,
   RoutePlan,
   StrideProfile,
   VisitedSpot,
@@ -21,6 +22,7 @@ import {
   fetchClientConfig,
   fetchNearby,
   geocodeDestination,
+  reportPoiCompletion,
 } from './src/services/api';
 import {
   findVisitedSpotMatch,
@@ -103,6 +105,8 @@ function MainApp() {
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [hasMorePois, setHasMorePois] = useState<boolean>(false);
   const [searchScope, setSearchScope] = useState<'nearby' | 'city'>('nearby');
+  const [sortBy, setSortBy] = useState<PoiSortMode>('default');
+  const [emptyReason, setEmptyReason] = useState<string | null>(null);
   const [destinationInput, setDestinationInput] = useState<string>('');
   const [resolvingDestination, setResolvingDestination] = useState<boolean>(false);
   const [destinationError, setDestinationError] = useState<string | null>(null);
@@ -492,7 +496,13 @@ function MainApp() {
   }, [activeSession?.isActive, activeSession?.planId]);
 
   const loadNearby = useCallback(
-    async (overrideKeyword?: string, overrideScope?: 'nearby' | 'city', targetPage = 1, append = false) => {
+    async (
+      overrideKeyword?: string,
+      overrideScope?: 'nearby' | 'city',
+      targetPage = 1,
+      append = false,
+      overrideSort?: PoiSortMode
+    ) => {
       if (append) {
         setLoadingMorePois(true);
       } else {
@@ -500,6 +510,7 @@ function MainApp() {
       }
       const kw = overrideKeyword !== undefined ? overrideKeyword : searchKeyword;
       const scope = overrideScope !== undefined ? overrideScope : searchScope;
+      const sort = overrideSort !== undefined ? overrideSort : sortBy;
       try {
         const res = await fetchNearby({
           lat: location.lat,
@@ -507,13 +518,15 @@ function MainApp() {
           keyword: kw,
           scope,
           city: location.city,
+          sort,
           page: targetPage,
-          pageSize: 15,
+          pageSize: 25,
           strideCm,
         });
         setPoiSource(res.source);
         setCurrentPage(targetPage);
         setHasMorePois(Boolean(res.hasMore));
+        setEmptyReason(res.emptyReason || null);
         if (append) {
           setPois((prev) => {
             const seen = new Set(prev.map((item) => item.id));
@@ -533,7 +546,7 @@ function MainApp() {
         setLoadingMorePois(false);
       }
     },
-    [location.lat, location.lng, location.city, location.isSimulated, searchKeyword, searchScope, strideCm, updateAddressMeta]
+    [location.lat, location.lng, location.city, location.isSimulated, searchKeyword, searchScope, sortBy, strideCm, updateAddressMeta]
   );
 
   const handleLoadMorePois = useCallback(() => {
@@ -568,7 +581,7 @@ function MainApp() {
   useEffect(() => {
     loadNearby();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [location.lat, location.lng, searchScope, strideCm]);
+  }, [location.lat, location.lng, searchScope, sortBy, strideCm]);
 
   const handleToggleSelectPoi = useCallback((id: string) => {
     setSelectedPoiIds((prev) =>
@@ -695,6 +708,12 @@ function MainApp() {
         if (!alreadyDone && plan) {
           const stop = plan.stops.find((s) => s.id === stopId);
           if (stop) {
+            reportPoiCompletion({
+              id: stop.id,
+              name: stop.name,
+              city: plan.city || location.city,
+              category: stop.category,
+            }).catch(() => {});
             recordVisitedSpotLocal({
               poi: stop,
               city: plan.city || location.city,
@@ -748,6 +767,12 @@ function MainApp() {
           source: 'manual',
         });
         setVisitedSpots(updated);
+        reportPoiCompletion({
+          id: poi.id,
+          name: poi.name,
+          city: location.city,
+          category: poi.category,
+        }).catch(() => {});
       }
       performCloudUpload('realtime')
         .then((res) => {
@@ -799,6 +824,8 @@ function MainApp() {
             loadingMorePois={loadingMorePois}
             hasMorePois={hasMorePois}
             searchScope={searchScope}
+            sortBy={sortBy}
+            emptyReason={emptyReason}
             destinationInput={destinationInput}
             resolvingDestination={resolvingDestination}
             destinationError={destinationError}
@@ -806,6 +833,7 @@ function MainApp() {
             selectedPoiIds={selectedPoiIds}
             visitedSpots={visitedSpots}
             onChangeScope={(sc) => setSearchScope(sc)}
+            onChangeSortBy={(s) => setSortBy(s)}
             onChangeDestinationInput={setDestinationInput}
             onSubmitDestination={handleSubmitDestination}
             onChangeSearchKeyword={setSearchKeyword}
@@ -908,6 +936,7 @@ function MainApp() {
         onClose={() => setDetailPoi(null)}
         onToggleSelect={handleToggleSelectPoi}
         onToggleVisited={handleToggleVisitedPoi}
+        onSelectNearbyPoi={(nearbyPoi) => setDetailPoi(nearbyPoi)}
       />
 
       {/* In-App Auto-Update Modal (GitHub Releases) */}

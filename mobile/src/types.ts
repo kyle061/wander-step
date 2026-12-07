@@ -1,5 +1,7 @@
 export type PoiCategory = 'food' | 'attraction';
 
+export type PoiSortMode = 'default' | 'rating' | 'popular';
+
 export type IntensityMode = 'high' | 'balanced' | 'relaxed' | 'foodie';
 
 export interface PoiExternalLinks {
@@ -7,6 +9,34 @@ export interface PoiExternalLinks {
   xiaohongshuWeb: string;
   dianpingApp: string;
   dianpingWeb: string;
+}
+
+export interface PoiPopularitySource {
+  platform: 'local' | 'amap' | 'dianping';
+  label: string;
+  count: number;
+}
+
+export interface PoiPopularity {
+  localCompletions: number;
+  amapHeat: number;
+  dianpingHeat: number;
+  totalHeat: number;
+  displayText: string;
+  sources: PoiPopularitySource[];
+}
+
+export interface PoiMythStory {
+  title: string;
+  era: string;
+  characters: string[];
+  summary: string;
+}
+
+export interface PoiMythSection {
+  hasMyths: boolean;
+  sectionTitle: string;
+  stories: PoiMythStory[];
 }
 
 export interface Poi {
@@ -28,6 +58,7 @@ export interface Poi {
   distanceMeters: number;
   estimatedWalkSteps: number;
   links?: PoiExternalLinks;
+  popularity?: PoiPopularity;
 }
 
 export interface LocationInfo {

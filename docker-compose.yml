@@ -28,8 +28,9 @@ services:
     ports:
       - "${PORT:-3001}:3001"
     environment:
-      NODE_ENV: production
       PORT: 3001
+      DATA_DIR: /app/data
+      PUBLIC_DIR: /app/public
       DATABASE_URL: postgres://${POSTGRES_USER:-wanderstep}:${POSTGRES_PASSWORD:-wanderstep_change_me}@db:5432/${POSTGRES_DB:-wanderstep}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
     volumes:

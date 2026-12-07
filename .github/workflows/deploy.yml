@@ -79,10 +79,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify server syntax & database layer
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache-dependency-path: server/go.sum
+
+      - name: Verify Go backend compilation & vet
+        working-directory: server
         run: |
-          npm --prefix server ci
-          node --check server/src/index.js server/src/db.js server/src/syncService.js server/src/stepService.js server/src/configStore.js
+          go vet ./...
+          CGO_ENABLED=0 GOOS=linux go build -o /tmp/wanderstep-server ./cmd/server
 
       - name: Deploy to 177.0.143.62 via SSH + Docker Compose
         env:
@@ -382,12 +389,3 @@ jobs:
             --title "$TITLE" \
             --notes-file release-notes.md \
             --latest
-
-          # Sync ONLY the single newest Android/iOS binary to 177.0.143.62 for fast in-app auto-update (old versions auto-deleted!)
-          if [ "$ANDROID_BUILT" = "true" ] && [ -n "$ANDROID_URL" ]; then
-            curl -fsS -X POST "http://${{ secrets.DEPLOY_HOST || '177.0.143.62' }}:3001/api/admin/sync-release" \
-              -H "Content-Type: application/json" \
-              -H "x-admin-password: ${{ secrets.ADMIN_PASSWORD }}" \
-              -d "{\"platform\":\"android\",\"downloadUrl\":\"${ANDROID_URL}\",\"version\":\"${APP_VERSION}\",\"buildCode\":${{ needs.build-android.outputs.build_version || 1 }},\"tagName\":\"${TAG}\",\"filename\":\"${ANDROID_FILE}\"}" \
-              || echo "⚠️ Server single-APK sync skipped (non-fatal)"
-          fi

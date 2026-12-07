@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   ActiveRouteSession,
+  AppReleaseInfo,
   ClientConfig,
   CloudSyncState,
   DailyStepRecord,
@@ -185,4 +186,10 @@ export async function fetchVisitedSpotsByCity(
   const q = new URLSearchParams({ deviceId });
   if (city && city.trim()) q.set('city', city.trim());
   return apiFetch(`/api/visits?${q.toString()}`);
+}
+
+export async function fetchLatestAppRelease(
+  force = false
+): Promise<{ release: AppReleaseInfo | null }> {
+  return apiFetch(`/api/app/latest-release${force ? '?force=1' : ''}`);
 }

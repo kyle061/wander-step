@@ -389,6 +389,90 @@ app.get('/api/visits/check', async (req, res) => {
   }
 });
 
+// App Auto-Update Metadata (cached from GitHub Releases)
+const GITHUB_REPO = process.env.GITHUB_REPO || 'kyle061/wander-step';
+let releaseCache = { ts: 0, data: null };
+
+function parseReleaseMetadata(rel) {
+  if (!rel) return null;
+  const assets = Array.isArray(rel.assets) ? rel.assets : [];
+  const apkAsset = assets.find((a) => /\.apk$/i.test(a.name || ''));
+  const ipaAsset = assets.find((a) => /\.(ipa|tar\.gz)$/i.test(a.name || ''));
+
+  const tag = String(rel.tag_name || '');
+  const versionMatch =
+    (apkAsset?.name || tag).match(/v(\d+\.\d+\.\d+)/i) ||
+    tag.match(/(\d+\.\d+\.\d+)/);
+  const version = versionMatch ? versionMatch[1] : '1.0.0';
+
+  const buildMatch =
+    (apkAsset?.name || '').match(/-b(\d+)/i) ||
+    (ipaAsset?.name || '').match(/-b(\d+)/i) ||
+    tag.match(/-(?:b|r)(\d+)/i);
+  const buildCode = buildMatch ? Number(buildMatch[1]) : 0;
+
+  return {
+    tagName: tag,
+    name: rel.name || tag || `v${version}`,
+    version,
+    buildCode,
+    releaseNotes: String(rel.body || '').trim(),
+    publishedAt: rel.published_at || rel.created_at || null,
+    releasePageUrl: rel.html_url || `https://github.com/${GITHUB_REPO}/releases`,
+    androidApkUrl: apkAsset?.browser_download_url || '',
+    androidApkName: apkAsset?.name || '',
+    androidApkSize: Number(apkAsset?.size || 0),
+    iosIpaUrl: ipaAsset?.browser_download_url || '',
+    iosIpaName: ipaAsset?.name || '',
+  };
+}
+
+app.get('/api/app/latest-release', async (req, res) => {
+  try {
+    const force = req.query.force === '1';
+    if (!force && releaseCache.data && Date.now() - releaseCache.ts < 3 * 60 * 1000) {
+      return res.json({ ok: true, release: releaseCache.data, cached: true });
+    }
+
+    const headers = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'WanderStep-Server/1.0',
+    };
+    if (process.env.GITHUB_TOKEN) {
+      headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+    }
+
+    let rel = null;
+    const latestRes = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
+      headers,
+    });
+    if (latestRes.ok) {
+      rel = await latestRes.json();
+    } else {
+      const listRes = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=1`, {
+        headers,
+      });
+      if (listRes.ok) {
+        const list = await listRes.json();
+        if (Array.isArray(list) && list.length > 0) {
+          rel = list[0];
+        }
+      }
+    }
+
+    const parsed = parseReleaseMetadata(rel);
+    if (parsed) {
+      releaseCache = { ts: Date.now(), data: parsed };
+    }
+    res.json({ ok: true, release: parsed, cached: false });
+  } catch (err) {
+    if (releaseCache.data) {
+      return res.json({ ok: true, release: releaseCache.data, cached: true });
+    }
+    res.status(502).json({ ok: false, error: err.message });
+  }
+});
+
 async function startServer() {
   const dbInfo = await initDatabase();
   await initConfigStore();

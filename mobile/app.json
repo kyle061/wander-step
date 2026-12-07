@@ -75,7 +75,7 @@
     },
     "android": {
       "package": "com.wanderstep.app",
-      "versionCode": 4,
+      "versionCode": 5,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#C85A32"
@@ -98,7 +98,8 @@
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.health.READ_STEPS",
         "android.permission.health.READ_DISTANCE",
-        "android.permission.health.READ_HEALTH_DATA_HISTORY"
+        "android.permission.health.READ_HEALTH_DATA_HISTORY",
+        "android.permission.REQUEST_INSTALL_PACKAGES"
       ]
     },
     "web": {

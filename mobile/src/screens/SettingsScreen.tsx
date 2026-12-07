@@ -26,6 +26,12 @@ interface Props {
   calibratingHealth: boolean;
   lastSyncedAt: string | null;
   visitedCount: number;
+  currentVersionLabel: string;
+  hasAvailableUpdate: boolean;
+  checkingUpdate: boolean;
+  autoUpdateEnabled: boolean;
+  onToggleAutoUpdate: (enabled: boolean) => void;
+  onCheckUpdate: () => Promise<void>;
   onRequestHealthPermission: () => Promise<void>;
   onReloadBackend: () => Promise<void>;
 }
@@ -39,6 +45,12 @@ export function SettingsScreen({
   calibratingHealth,
   lastSyncedAt,
   visitedCount,
+  currentVersionLabel,
+  hasAvailableUpdate,
+  checkingUpdate,
+  autoUpdateEnabled,
+  onToggleAutoUpdate,
+  onCheckUpdate,
   onRequestHealthPermission,
   onReloadBackend,
 }: Props) {
@@ -335,15 +347,46 @@ export function SettingsScreen({
         <View style={styles.divider} />
 
         <View style={styles.settingRow}>
-          <View style={[styles.iconBox, { backgroundColor: theme.colors.accentSoft }]}>
-            <Ionicons name="information-circle-outline" size={18} color={theme.colors.accent} />
+          <View style={[styles.iconBox, { backgroundColor: theme.colors.blueSoft }]}>
+            <Ionicons name="refresh-circle-outline" size={18} color={theme.colors.blue} />
           </View>
           <View style={styles.rowBody}>
-            <Text style={styles.rowTitle}>关于步履寻味</Text>
-            <Text style={styles.rowSub}>当前版本 v1.0.0 · 跨平台出行规划</Text>
+            <Text style={styles.rowTitle}>启动时自动检测更新</Text>
+            <Text style={styles.rowSub}>打开应用时自动比对 GitHub Releases 新版本</Text>
           </View>
-          <Text style={styles.versionTag}>最新版</Text>
+          <Switch
+            value={autoUpdateEnabled}
+            onValueChange={onToggleAutoUpdate}
+            trackColor={{ false: '#D6D3D1', true: theme.colors.accent }}
+            thumbColor="#fff"
+          />
         </View>
+
+        <View style={styles.divider} />
+
+        <Pressable
+          style={styles.settingRow}
+          onPress={onCheckUpdate}
+          disabled={checkingUpdate}
+        >
+          <View style={[styles.iconBox, { backgroundColor: theme.colors.accentSoft }]}>
+            <Ionicons name="cloud-download-outline" size={18} color={theme.colors.accent} />
+          </View>
+          <View style={styles.rowBody}>
+            <Text style={styles.rowTitle}>检查版本更新</Text>
+            <Text style={styles.rowSub}>当前版本 {currentVersionLabel}</Text>
+          </View>
+          {checkingUpdate ? (
+            <ActivityIndicator size="small" color={theme.colors.accent} />
+          ) : hasAvailableUpdate ? (
+            <View style={[styles.statusBadge, styles.badgeWarn]}>
+              <Text style={[styles.statusBadgeText, styles.badgeWarnText]}>发现新版本</Text>
+            </View>
+          ) : (
+            <Text style={styles.versionTag}>检查更新</Text>
+          )}
+          <Ionicons name="chevron-forward" size={16} color={theme.colors.inkMuted} />
+        </Pressable>
       </View>
 
       {/* Section 4: Collapsible Backend & Admin Config */}

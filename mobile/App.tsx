@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, AppState, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import * as Location from 'expo-location';
@@ -8,6 +8,7 @@ import { Ionicons } from '@expo/vector-icons';
 
 import {
   ActiveRouteSession,
+  AppReleaseInfo,
   ClientConfig,
   DailyStepRecord,
   IntensityMode,
@@ -41,6 +42,16 @@ import {
   recordWalkingMotionSample,
 } from './src/services/strideCalibrationService';
 import {
+  checkForAppUpdate,
+  downloadAndInstallUpdate,
+  getAutoUpdateEnabled,
+  getCurrentAppVersion,
+  markReleaseAutoAttempted,
+  setAutoUpdateEnabled,
+  shouldAutoDownloadRelease,
+  skipReleaseTag,
+} from './src/services/appUpdateService';
+import {
   getNextUncompletedStop,
   processLocationForActiveRoute,
   refreshBackgroundLiveDisplay,
@@ -60,6 +71,7 @@ import { StepsScreen } from './src/screens/StepsScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
 import { PoiDetailModal } from './src/components/PoiDetailModal';
 import { ActiveRouteBanner } from './src/components/ActiveRouteBanner';
+import { UpdateModal } from './src/components/UpdateModal';
 import { theme } from './src/theme';
 
 type TabKey = 'explore' | 'planner' | 'steps' | 'settings';
@@ -114,6 +126,16 @@ function MainApp() {
   const [distanceToNextMeters, setDistanceToNextMeters] = useState<number | null>(null);
   const [startingRoute, setStartingRoute] = useState<boolean>(false);
 
+  // App auto-update states
+  const currentAppVersion = useMemo(() => getCurrentAppVersion(), []);
+  const [autoUpdateEnabled, setAutoUpdateEnabledState] = useState<boolean>(true);
+  const [availableRelease, setAvailableRelease] = useState<AppReleaseInfo | null>(null);
+  const [updateModalVisible, setUpdateModalVisible] = useState<boolean>(false);
+  const [checkingUpdate, setCheckingUpdate] = useState<boolean>(false);
+  const [downloadingUpdate, setDownloadingUpdate] = useState<boolean>(false);
+  const [downloadProgress, setDownloadProgress] = useState<number>(0);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+
   const stepsRef = useRef<number>(currentSteps);
   const locationRef = useRef(location);
   const idleSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -167,6 +189,81 @@ function MainApp() {
       setCalibratingStride(false);
     }
   }, [scheduleIdleCloudUpload]);
+
+  const handleStartAppUpdate = useCallback(async (targetRelease?: AppReleaseInfo | null) => {
+    const rel = targetRelease || availableRelease;
+    if (!rel) return;
+    setDownloadingUpdate(true);
+    setDownloadProgress(0);
+    setUpdateError(null);
+    try {
+      await downloadAndInstallUpdate(rel, (pct) => setDownloadProgress(pct));
+    } catch (err: any) {
+      setUpdateError(err?.message || '更新下载失败，请稍后重试');
+    } finally {
+      setDownloadingUpdate(false);
+    }
+  }, [availableRelease]);
+
+  const handleManualCheckUpdate = useCallback(async () => {
+    setCheckingUpdate(true);
+    setUpdateError(null);
+    try {
+      const res = await checkForAppUpdate(true);
+      if (res.hasUpdate && res.latest) {
+        setAvailableRelease(res.latest);
+        setUpdateModalVisible(true);
+      } else {
+        setAvailableRelease(null);
+        Alert.alert(
+          '已是最新版本',
+          `当前已安装最新版 v${res.current.version} (Build ${res.current.buildCode})。`
+        );
+      }
+    } catch {
+      Alert.alert('检查更新失败', '请检查网络连接后重试。');
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, []);
+
+  const handleToggleAutoUpdate = useCallback((enabled: boolean) => {
+    setAutoUpdateEnabledState(enabled);
+    setAutoUpdateEnabled(enabled).catch(() => {});
+  }, []);
+
+  // Auto-check GitHub Releases on app launch (and optionally auto-download on first open)
+  useEffect(() => {
+    let active = true;
+    async function runStartupUpdateCheck() {
+      const enabled = await getAutoUpdateEnabled();
+      if (!active) return;
+      setAutoUpdateEnabledState(enabled);
+      if (!enabled) return;
+
+      const res = await checkForAppUpdate(false);
+      if (!active || !res.hasUpdate || !res.latest) return;
+      setAvailableRelease(res.latest);
+      if (!res.skipped) {
+        setUpdateModalVisible(true);
+        // First time seeing this new release on Android: auto-download & launch installer immediately
+        if (Platform.OS === 'android' && res.latest.androidApkUrl) {
+          const firstTime = await shouldAutoDownloadRelease(res.latest.tagName);
+          if (active && firstTime) {
+            await markReleaseAutoAttempted(res.latest.tagName);
+            handleStartAppUpdate(res.latest).catch(() => {});
+          }
+        }
+      }
+    }
+    const timer = setTimeout(() => {
+      runStartupUpdateCheck().catch(() => {});
+    }, 2500);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, []);
 
   const loadConfig = useCallback(async () => {
     try {
@@ -758,6 +855,12 @@ function MainApp() {
             calibratingHealth={calibratingStride}
             lastSyncedAt={lastSyncedAt}
             visitedCount={visitedSpots.length}
+            currentVersionLabel={`v${currentAppVersion.version} (Build ${currentAppVersion.buildCode})`}
+            hasAvailableUpdate={Boolean(availableRelease)}
+            checkingUpdate={checkingUpdate}
+            autoUpdateEnabled={autoUpdateEnabled}
+            onToggleAutoUpdate={handleToggleAutoUpdate}
+            onCheckUpdate={handleManualCheckUpdate}
             onRequestHealthPermission={handleCalibrateStride}
             onReloadBackend={async () => {
               await loadConfig();
@@ -798,6 +901,24 @@ function MainApp() {
         onClose={() => setDetailPoi(null)}
         onToggleSelect={handleToggleSelectPoi}
         onToggleVisited={handleToggleVisitedPoi}
+      />
+
+      {/* In-App Auto-Update Modal (GitHub Releases) */}
+      <UpdateModal
+        visible={updateModalVisible}
+        current={currentAppVersion}
+        release={availableRelease}
+        downloading={downloadingUpdate}
+        progress={downloadProgress}
+        error={updateError}
+        onStartUpdate={() => handleStartAppUpdate(availableRelease)}
+        onDismiss={() => setUpdateModalVisible(false)}
+        onSkipVersion={() => {
+          if (availableRelease?.tagName) {
+            skipReleaseTag(availableRelease.tagName).catch(() => {});
+          }
+          setUpdateModalVisible(false);
+        }}
       />
 
       {/* Bottom Tab Bar */}

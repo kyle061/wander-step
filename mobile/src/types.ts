@@ -199,3 +199,18 @@ export interface CloudSyncState {
   lastSyncedAt: string | null;
   lastDailyAutoSyncDate: string | null;
 }
+
+export interface AppReleaseInfo {
+  tagName: string;
+  name: string;
+  version: string;
+  buildCode: number;
+  releaseNotes: string;
+  publishedAt: string | null;
+  releasePageUrl: string;
+  androidApkUrl: string;
+  androidApkName: string;
+  androidApkSize: number;
+  iosIpaUrl: string;
+  iosIpaName: string;
+}

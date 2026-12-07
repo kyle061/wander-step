@@ -18,11 +18,13 @@ ssh ${SSH_OPTS} "${DEPLOY_USER}@${DEPLOY_HOST}" "mkdir -p ${DEPLOY_DIR}/data/pgd
 
 rsync -az --delete \
   --exclude='.git' \
+  --exclude='mobile' \
+  --exclude='release-assets' \
+  --exclude='release-files' \
+  --exclude='*.apk' \
+  --exclude='*.ipa' \
   --exclude='node_modules' \
-  --exclude='mobile/node_modules' \
   --exclude='server/node_modules' \
-  --exclude='mobile/android' \
-  --exclude='mobile/ios' \
   --exclude='data' \
   --exclude='.env' \
   -e "ssh ${SSH_OPTS}" \

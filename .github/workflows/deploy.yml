@@ -25,6 +25,7 @@ jobs:
     name: Detect Changed Targets
     runs-on: ubuntu-latest
     outputs:
+      run_server: ${{ steps.plan.outputs.run_server }}
       run_android: ${{ steps.plan.outputs.run_android }}
       run_ios: ${{ steps.plan.outputs.run_ios }}
     steps:
@@ -33,17 +34,19 @@ jobs:
         with:
           fetch-depth: 2
 
-      - name: Determine mobile release targets
+      - name: Determine deployment and release targets
         id: plan
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_MOBILE: ${{ github.event.inputs.build_mobile }}
           COMMIT_MSG: ${{ github.event.head_commit.message }}
         run: |
+          RUN_SERVER="false"
           RUN_ANDROID="false"
           RUN_IOS="false"
 
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            RUN_SERVER="true"
             if [ "$INPUT_MOBILE" = "all" ] || [ "$INPUT_MOBILE" = "android" ]; then
               RUN_ANDROID="true"
             fi
@@ -51,6 +54,10 @@ jobs:
               RUN_IOS="true"
             fi
           else
+            SERVER_CHANGED="$(git diff --name-only HEAD~1 HEAD -- server/ docker-compose.yml 2>/dev/null || true)"
+            if [ -n "$SERVER_CHANGED" ]; then
+              RUN_SERVER="true"
+            fi
             MOBILE_CHANGED="$(git diff --name-only HEAD~1 HEAD -- mobile/ 2>/dev/null || true)"
             if [ -n "$MOBILE_CHANGED" ] || echo "$COMMIT_MSG" | grep -qE '\[release\]|\[build-apk\]'; then
               RUN_ANDROID="true"
@@ -58,13 +65,16 @@ jobs:
             fi
           fi
 
+          echo "run_server=${RUN_SERVER}" >> "$GITHUB_OUTPUT"
           echo "run_android=${RUN_ANDROID}" >> "$GITHUB_OUTPUT"
           echo "run_ios=${RUN_IOS}" >> "$GITHUB_OUTPUT"
-          echo "Planned mobile builds -> android=${RUN_ANDROID}, ios=${RUN_IOS}"
+          echo "Planned jobs -> server=${RUN_SERVER}, android=${RUN_ANDROID}, ios=${RUN_IOS}"
 
   deploy-server:
     name: Deploy Backend & PostgreSQL to 177.0.143.62
     runs-on: ubuntu-latest
+    needs: [detect-changes]
+    if: ${{ needs.detect-changes.outputs.run_server == 'true' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -98,14 +108,16 @@ jobs:
           ssh -i ~/.ssh/deploy_key -p "$DEPLOY_PORT" "${DEPLOY_USER}@${DEPLOY_HOST}" \
             "mkdir -p $(printf '%q' "$DEPLOY_DIR/data/pgdata") $(printf '%q' "$DEPLOY_DIR/data/server")"
 
-          # Sync repository files to remote server without overwriting persistent ./data or .env
+          # Sync backend files ONLY to remote server (never upload mobile/ or .apk/.ipa packages to server)
           rsync -az --delete \
             --exclude='.git' \
+            --exclude='mobile' \
+            --exclude='release-assets' \
+            --exclude='release-files' \
+            --exclude='*.apk' \
+            --exclude='*.ipa' \
             --exclude='node_modules' \
-            --exclude='mobile/node_modules' \
             --exclude='server/node_modules' \
-            --exclude='mobile/android' \
-            --exclude='mobile/ios' \
             --exclude='data' \
             --exclude='.env' \
             -e "ssh -i ~/.ssh/deploy_key -p $DEPLOY_PORT -o StrictHostKeyChecking=yes" \

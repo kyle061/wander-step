@@ -8,8 +8,6 @@ import {
   performCloudUpload,
   recordVisitedSpotLocal,
   saveLocalActiveSession,
-  upsertLocalDailySteps,
-  loadLocalStrideCm,
 } from './cloudSyncService';
 import {
   buildLiveTransitSummary,
@@ -110,14 +108,6 @@ export async function processLocationForActiveRoute(
       updatedAt: new Date().toISOString(),
     };
     await saveLocalActiveSession(workingSession);
-
-    const strideCm = await loadLocalStrideCm();
-    await upsertLocalDailySteps({
-      steps,
-      plannedSteps: session.plan.metrics.totalEstimatedSteps,
-      strideCm,
-      completedStopIds: workingSession.completedStopIds,
-    });
 
     for (const stop of newlyAutoChecked) {
       await sendAutoCheckInNotification({

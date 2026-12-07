@@ -165,10 +165,10 @@ export async function uploadCloudSyncPayload(body: {
   deviceId: string;
   strideCm: number;
   strideProfile?: StrideProfile | null;
-  dailySteps?: Record<string, DailyStepRecord> | DailyStepRecord[];
   visitedSpots?: VisitedSpot[];
   removedVisitedKeys?: string[];
   savedPlans?: RoutePlan[];
+  removedPlanIds?: string[];
   activeSession?: ActiveRouteSession | null;
   activeSessionUpdatedAt?: string;
   syncTrigger?: 'realtime' | 'background_idle' | 'daily_dawn';

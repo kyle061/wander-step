@@ -20,17 +20,26 @@ export async function openAmapNavigation(
   lat: number,
   lng: number,
   name: string,
-  mode: 'walk' | 'subway' | 'taxi' = 'walk'
+  mode: 'walk' | 'subway' | 'taxi' = 'walk',
+  origin?: { lat: number; lng: number } | null
 ) {
   const encodedName = encodeURIComponent(name);
+  const encodedOriginName = encodeURIComponent('我的位置');
   const tCode = mode === 'subway' ? 1 : mode === 'taxi' ? 0 : 2;
   const webMode = mode === 'subway' ? 'bus' : mode === 'taxi' ? 'car' : 'walk';
 
+  const originQueryNative = origin
+    ? `&slat=${origin.lat}&slon=${origin.lng}&sname=${encodedOriginName}`
+    : '';
+  const originQueryWeb = origin
+    ? `from=${origin.lng},${origin.lat},${encodedOriginName}&`
+    : '';
+
   const nativeUrl =
     Platform.OS === 'ios'
-      ? `iosamap://path?sourceApplication=wanderstep&dlat=${lat}&dlon=${lng}&dname=${encodedName}&dev=0&t=${tCode}`
-      : `amapuri://route/plan/?sourceApplication=wanderstep&dlat=${lat}&dlon=${lng}&dname=${encodedName}&dev=0&t=${tCode}`;
-  const webUrl = `https://uri.amap.com/navigation?to=${lng},${lat},${encodedName}&mode=${webMode}&callnative=1`;
+      ? `iosamap://path?sourceApplication=wanderstep${originQueryNative}&dlat=${lat}&dlon=${lng}&dname=${encodedName}&dev=0&t=${tCode}`
+      : `amapuri://route/plan/?sourceApplication=wanderstep${originQueryNative}&dlat=${lat}&dlon=${lng}&dname=${encodedName}&dev=0&t=${tCode}`;
+  const webUrl = `https://uri.amap.com/navigation?${originQueryWeb}to=${lng},${lat},${encodedName}&mode=${webMode}&callnative=1`;
 
   if (Platform.OS === 'web') {
     Linking.openURL(webUrl);

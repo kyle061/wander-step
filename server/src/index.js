@@ -1,3 +1,4 @@
+import fs from 'fs';
 import express from 'express';
 import cors from 'cors';
 import path from 'path';
@@ -389,9 +390,53 @@ app.get('/api/visits/check', async (req, res) => {
   }
 });
 
-// App Auto-Update Metadata (cached from GitHub Releases)
+// App Auto-Update Hosting (Strictly ONE Android APK & ONE iOS IPA retained on server; older files auto-deleted!)
 const GITHUB_REPO = process.env.GITHUB_REPO || 'kyle061/wander-step';
+const RELEASES_DIR = path.resolve(__dirname, '../data/releases');
+const RELEASE_META_PATH = path.join(RELEASES_DIR, 'latest.json');
 let releaseCache = { ts: 0, data: null };
+
+function ensureReleasesDir() {
+  if (!fs.existsSync(RELEASES_DIR)) {
+    fs.mkdirSync(RELEASES_DIR, { recursive: true });
+  }
+}
+
+function readServerReleaseMeta() {
+  try {
+    if (fs.existsSync(RELEASE_META_PATH)) {
+      return JSON.parse(fs.readFileSync(RELEASE_META_PATH, 'utf-8'));
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function writeServerReleaseMeta(meta) {
+  ensureReleasesDir();
+  fs.writeFileSync(RELEASE_META_PATH, JSON.stringify(meta, null, 2), 'utf-8');
+}
+
+function cleanupOldPlatformBinaries(platform, keepFilename) {
+  ensureReleasesDir();
+  const extRe = platform === 'android' ? /\.apk$/i : /\.(ipa|tar\.gz)$/i;
+  for (const fname of fs.readdirSync(RELEASES_DIR)) {
+    if (extRe.test(fname) && fname !== keepFilename) {
+      try {
+        fs.unlinkSync(path.join(RELEASES_DIR, fname));
+      } catch {
+        // ignore cleanup errors
+      }
+    }
+  }
+}
+
+function getBaseOrigin(req) {
+  const proto = req.headers['x-forwarded-proto'] || req.protocol || 'http';
+  const host = req.headers['x-forwarded-host'] || req.get('host');
+  return `${proto}://${host}`;
+}
 
 function parseReleaseMetadata(rel) {
   if (!rel) return null;
@@ -427,11 +472,138 @@ function parseReleaseMetadata(rel) {
   };
 }
 
+// Admin endpoint: pull latest single APK/IPA onto server and IMMEDIATELY delete all older binaries for that platform
+app.post('/api/admin/sync-release', async (req, res) => {
+  try {
+    const {
+      platform = 'android',
+      downloadUrl = '',
+      version = '1.0.0',
+      buildCode = 0,
+      tagName = '',
+      releaseNotes = '',
+      releasePageUrl = '',
+      filename = '',
+    } = req.body || {};
+
+    if (!downloadUrl || !downloadUrl.startsWith('http')) {
+      return res.status(400).json({ ok: false, error: '需要提供有效的安装包下载 URL' });
+    }
+    const safePlatform = platform === 'ios' ? 'ios' : 'android';
+    const ext = safePlatform === 'android' ? 'apk' : downloadUrl.endsWith('.tar.gz') ? 'tar.gz' : 'ipa';
+    const targetName =
+      (filename || `wanderstep-${safePlatform}-v${version}-b${buildCode || Date.now()}.${ext}`)
+        .replace(/[^a-zA-Z0-9._-]/g, '_');
+
+    ensureReleasesDir();
+    const tmpPath = path.join(RELEASES_DIR, `${targetName}.downloading`);
+    const finalPath = path.join(RELEASES_DIR, targetName);
+
+    const resp = await fetch(downloadUrl);
+    if (!resp.ok) {
+      return res.status(502).json({ ok: false, error: `下载安装包失败: HTTP ${resp.status}` });
+    }
+    const buf = Buffer.from(await resp.arrayBuffer());
+    fs.writeFileSync(tmpPath, buf);
+    fs.renameSync(tmpPath, finalPath);
+
+    // Strictly retain ONLY this single newest binary for this platform; remove all older versions
+    cleanupOldPlatformBinaries(safePlatform, targetName);
+
+    const prevMeta = readServerReleaseMeta() || {};
+    const nextMeta = {
+      ...prevMeta,
+      tagName: tagName || prevMeta.tagName || `v${version}-b${buildCode}`,
+      name: `步履寻味 v${version} (Build ${buildCode})`,
+      version,
+      buildCode: Number(buildCode) || prevMeta.buildCode || 0,
+      releaseNotes: releaseNotes || prevMeta.releaseNotes || '',
+      publishedAt: new Date().toISOString(),
+      releasePageUrl: releasePageUrl || prevMeta.releasePageUrl || `https://github.com/${GITHUB_REPO}/releases`,
+      ...(safePlatform === 'android'
+        ? { androidApkName: targetName, androidApkSize: buf.length }
+        : { iosIpaName: targetName, iosIpaSize: buf.length }),
+    };
+    writeServerReleaseMeta(nextMeta);
+    releaseCache = { ts: 0, data: null };
+
+    appendLog({
+      type: 'release_sync',
+      status: 'ok',
+      summary: `已更新服务器唯一 ${safePlatform.toUpperCase()} 安装包：${targetName}（${(buf.length / (1024 * 1024)).toFixed(1)} MB），旧版本已自动清理`,
+    });
+
+    res.json({ ok: true, release: nextMeta });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// Direct download endpoints for the single latest server-hosted APK / IPA
+app.get('/api/app/download/android', (_req, res) => {
+  const meta = readServerReleaseMeta();
+  if (!meta?.androidApkName) {
+    return res.status(404).json({ ok: false, error: '服务器暂无可下载的 Android 安装包' });
+  }
+  const filePath = path.join(RELEASES_DIR, path.basename(meta.androidApkName));
+  if (!fs.existsSync(filePath)) {
+    return res.status(404).json({ ok: false, error: '安装包文件不存在' });
+  }
+  res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+  res.setHeader('Content-Disposition', `attachment; filename="${path.basename(filePath)}"`);
+  return res.sendFile(filePath);
+});
+
+app.get('/api/app/download/ios', (_req, res) => {
+  const meta = readServerReleaseMeta();
+  if (!meta?.iosIpaName) {
+    return res.status(404).json({ ok: false, error: '服务器暂无可下载的 iOS 安装包' });
+  }
+  const filePath = path.join(RELEASES_DIR, path.basename(meta.iosIpaName));
+  if (!fs.existsSync(filePath)) {
+    return res.status(404).json({ ok: false, error: '安装包文件不存在' });
+  }
+  res.setHeader('Content-Type', 'application/octet-stream');
+  res.setHeader('Content-Disposition', `attachment; filename="${path.basename(filePath)}"`);
+  return res.sendFile(filePath);
+});
+
 app.get('/api/app/latest-release', async (req, res) => {
   try {
+    const origin = getBaseOrigin(req);
+    const serverMeta = readServerReleaseMeta();
+    const serverApkExists =
+      serverMeta?.androidApkName &&
+      fs.existsSync(path.join(RELEASES_DIR, path.basename(serverMeta.androidApkName)));
+    const serverIpaExists =
+      serverMeta?.iosIpaName &&
+      fs.existsSync(path.join(RELEASES_DIR, path.basename(serverMeta.iosIpaName)));
+
+    // Prefer fast direct server-hosted single latest package when present
+    if (serverMeta && (serverApkExists || serverIpaExists)) {
+      return res.json({
+        ok: true,
+        source: 'server',
+        release: {
+          tagName: serverMeta.tagName || `v${serverMeta.version}-b${serverMeta.buildCode}`,
+          name: serverMeta.name || `v${serverMeta.version}`,
+          version: serverMeta.version || '1.0.0',
+          buildCode: Number(serverMeta.buildCode || 0),
+          releaseNotes: serverMeta.releaseNotes || '',
+          publishedAt: serverMeta.publishedAt || null,
+          releasePageUrl: serverMeta.releasePageUrl || `https://github.com/${GITHUB_REPO}/releases`,
+          androidApkUrl: serverApkExists ? `${origin}/api/app/download/android` : '',
+          androidApkName: serverApkExists ? serverMeta.androidApkName : '',
+          androidApkSize: serverApkExists ? Number(serverMeta.androidApkSize || 0) : 0,
+          iosIpaUrl: serverIpaExists ? `${origin}/api/app/download/ios` : '',
+          iosIpaName: serverIpaExists ? serverMeta.iosIpaName : '',
+        },
+      });
+    }
+
     const force = req.query.force === '1';
     if (!force && releaseCache.data && Date.now() - releaseCache.ts < 3 * 60 * 1000) {
-      return res.json({ ok: true, release: releaseCache.data, cached: true });
+      return res.json({ ok: true, source: 'github', release: releaseCache.data, cached: true });
     }
 
     const headers = {
@@ -464,10 +636,10 @@ app.get('/api/app/latest-release', async (req, res) => {
     if (parsed) {
       releaseCache = { ts: Date.now(), data: parsed };
     }
-    res.json({ ok: true, release: parsed, cached: false });
+    res.json({ ok: true, source: 'github', release: parsed, cached: false });
   } catch (err) {
     if (releaseCache.data) {
-      return res.json({ ok: true, release: releaseCache.data, cached: true });
+      return res.json({ ok: true, source: 'github', release: releaseCache.data, cached: true });
     }
     res.status(502).json({ ok: false, error: err.message });
   }

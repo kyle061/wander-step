@@ -153,7 +153,10 @@ export function ActiveRouteBanner({
                       stop.lat,
                       stop.lng,
                       stop.name,
-                      stop.transitMode || 'walk'
+                      stop.transitMode || 'walk',
+                      currentLocation && !currentLocation.isSimulated
+                        ? { lat: currentLocation.lat, lng: currentLocation.lng }
+                        : null
                     );
                   }}
                 >

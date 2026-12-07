@@ -29,6 +29,7 @@ export interface SyncMeta {
   lastDailyDawnSyncDate: string | null;
   pendingDirty: boolean;
   removedVisitedKeys: string[];
+  removedPlanIds: string[];
 }
 
 export function getTodayDateStr(): string {
@@ -158,6 +159,7 @@ export async function loadSyncMeta(): Promise<SyncMeta> {
         lastDailyDawnSyncDate: parsed.lastDailyDawnSyncDate || null,
         pendingDirty: Boolean(parsed.pendingDirty),
         removedVisitedKeys: Array.isArray(parsed.removedVisitedKeys) ? parsed.removedVisitedKeys : [],
+        removedPlanIds: Array.isArray(parsed.removedPlanIds) ? parsed.removedPlanIds : [],
       };
     }
   } catch {
@@ -168,6 +170,7 @@ export async function loadSyncMeta(): Promise<SyncMeta> {
     lastDailyDawnSyncDate: null,
     pendingDirty: false,
     removedVisitedKeys: [],
+    removedPlanIds: [],
   };
 }
 
@@ -382,7 +385,27 @@ export async function saveLocalPlan(plan: RoutePlan): Promise<RoutePlan[]> {
   } catch {
     // ignore
   }
-  await saveSyncMeta({ pendingDirty: true });
+  const meta = await loadSyncMeta();
+  await saveSyncMeta({
+    pendingDirty: true,
+    removedPlanIds: meta.removedPlanIds.filter((id) => id !== plan.id),
+  });
+  return next;
+}
+
+export async function removeLocalPlan(planId: string): Promise<RoutePlan[]> {
+  const existing = await loadLocalSavedPlans();
+  const next = existing.filter((p) => p.id !== planId);
+  try {
+    await AsyncStorage.setItem(KEY_SAVED_PLANS, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  const meta = await loadSyncMeta();
+  await saveSyncMeta({
+    pendingDirty: true,
+    removedPlanIds: Array.from(new Set([...meta.removedPlanIds, planId])),
+  });
   return next;
 }
 
@@ -474,13 +497,14 @@ function mergeDailyStepsMaps(
   return merged;
 }
 
-function mergePlans(local: RoutePlan[], remote: RoutePlan[]): RoutePlan[] {
+function mergePlans(local: RoutePlan[], remote: RoutePlan[], removedIds: string[] = []): RoutePlan[] {
+  const removedSet = new Set(removedIds);
   const map = new Map<string, RoutePlan>();
   for (const p of remote || []) {
-    if (p?.id) map.set(p.id, p);
+    if (p?.id && !removedSet.has(p.id)) map.set(p.id, p);
   }
   for (const p of local || []) {
-    if (p?.id) map.set(p.id, p);
+    if (p?.id && !removedSet.has(p.id)) map.set(p.id, p);
   }
   return Array.from(map.values())
     .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
@@ -530,8 +554,8 @@ export async function hydrateFromCloud(): Promise<HydratedCloudData> {
       remote.visitedSpots || [],
       meta.removedVisitedKeys
     );
-    const mergedSteps = mergeDailyStepsMaps(local.dailySteps, remote.dailySteps || {});
-    const mergedPlans = mergePlans(local.savedPlans, remote.savedPlans || []);
+    const mergedSteps = local.dailySteps;
+    const mergedPlans = mergePlans(local.savedPlans, remote.savedPlans || [], meta.removedPlanIds);
     const mergedActive =
       local.activeSession && remote.activeSession
         ? String(local.activeSession.updatedAt || '') >= String(remote.activeSession.updatedAt || '')
@@ -592,10 +616,10 @@ export async function performCloudUpload(
         deviceId: local.deviceId,
         strideCm: local.strideProfile.strideCm || strideCm,
         strideProfile: local.strideProfile,
-        dailySteps: local.dailySteps,
         visitedSpots: local.visitedSpots,
         removedVisitedKeys: meta.removedVisitedKeys,
         savedPlans: local.savedPlans,
+        removedPlanIds: meta.removedPlanIds,
         activeSession: local.activeSession,
         activeSessionUpdatedAt: local.activeSession?.updatedAt || new Date().toISOString(),
         syncTrigger: trigger,
@@ -603,19 +627,19 @@ export async function performCloudUpload(
 
       const remote = res.state;
       const mergedVisited = mergeVisitedLists(local.visitedSpots, remote.visitedSpots || [], []);
-      const mergedSteps = mergeDailyStepsMaps(local.dailySteps, remote.dailySteps || {});
-      const mergedPlans = mergePlans(local.savedPlans, remote.savedPlans || []);
+      const mergedSteps = local.dailySteps;
+      const mergedPlans = mergePlans(local.savedPlans, remote.savedPlans || [], []);
       const today = getTodayDateStr();
       const hour = new Date().getHours();
       const isDawnWindow = hour >= 0 && hour < 6;
 
       await Promise.all([
         saveLocalVisitedSpots(mergedVisited),
-        AsyncStorage.setItem(KEY_DAILY_STEPS_HISTORY, JSON.stringify(mergedSteps)),
         AsyncStorage.setItem(KEY_SAVED_PLANS, JSON.stringify(mergedPlans)),
         saveSyncMeta({
           pendingDirty: false,
           removedVisitedKeys: [],
+          removedPlanIds: [],
           lastSyncedAt: res.syncedAt,
           lastDailyDawnSyncDate:
             trigger === 'daily_dawn' || isDawnWindow ? today : meta.lastDailyDawnSyncDate,

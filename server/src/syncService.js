@@ -217,23 +217,15 @@ export async function uploadCloudSync(payload = {}) {
       ? Math.round(Number(payload.strideCm))
       : Number(existingSession?.stride_cm || 72);
 
-  // 1. Merge daily steps
-  const incomingStepsEntries = Array.isArray(payload.dailySteps)
-    ? payload.dailySteps
-    : payload.dailySteps && typeof payload.dailySteps === 'object'
-      ? Object.values(payload.dailySteps)
-      : [];
-
-  for (const item of incomingStepsEntries) {
-    if (!item || !item.date) continue;
-    await syncDailySteps({
-      deviceId,
-      date: String(item.date).slice(0, 10),
-      currentSteps: Number(item.steps ?? item.currentSteps ?? 0),
-      plannedSteps: Number(item.plannedSteps || 0),
-      strideCm: effectiveStride,
-      completedStopIds: Array.isArray(item.completedStopIds) ? item.completedStopIds : [],
-    });
+  // 1. Delete explicitly removed saved plans if provided
+  if (Array.isArray(payload.removedPlanIds)) {
+    for (const planId of payload.removedPlanIds) {
+      if (!planId) continue;
+      await execute(
+        'DELETE FROM saved_plans WHERE device_id = $1 AND plan_id = $2',
+        [deviceId, String(planId)]
+      );
+    }
   }
 
   // 2. Delete explicitly unmarked visited spots

@@ -2,14 +2,13 @@ import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
-  LayoutAnimation,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
-  UIManager,
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -24,10 +23,6 @@ import {
   formatVisitDateShort,
   getVisitedSpotsInCity,
 } from '../services/cloudSyncService';
-
-if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
-  UIManager.setLayoutAnimationEnabledExperimental(true);
-}
 
 interface Props {
   location: LocationInfo;
@@ -61,7 +56,7 @@ interface Props {
   onGoToPlanner: () => void;
 }
 
-const QUICK_DESTINATIONS = ['杭州', '成都', '重庆', '上海', '北京', '厦门'];
+const QUICK_DESTINATIONS = ['杭州', '成都', '重庆', '上海', '北京', '厦门', '西安', '南京', '广州'];
 
 const QUICK_SEARCHES: { label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
   { label: '必吃榜', icon: 'flame-outline' },
@@ -103,14 +98,19 @@ export function ExploreScreen({
   onOpenDetail,
   onGoToPlanner,
 }: Props) {
-  const [regionExpanded, setRegionExpanded] = useState<boolean>(false);
+  const [regionModalVisible, setRegionModalVisible] = useState<boolean>(false);
   const [filter, setFilter] = useState<'all' | 'food' | 'attraction'>('all');
   const [hideVisited, setHideVisited] = useState<boolean>(false);
 
-  const toggleRegionPanel = () => {
-    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-    setRegionExpanded((v) => !v);
-  };
+  const visitedCitiesSummary = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const s of visitedSpots) {
+      const c = (s.city || '').replace(/市$/, '').trim();
+      if (!c) continue;
+      map.set(c, (map.get(c) || 0) + 1);
+    }
+    return Array.from(map.entries()).map(([city, count]) => ({ city, count }));
+  }, [visitedSpots]);
 
   const cityVisitedSpots = useMemo(
     () => getVisitedSpotsInCity(visitedSpots, location.city),
@@ -143,14 +143,14 @@ export function ExploreScreen({
       {/* Compact AMap-style Liquid Glass Top Search & Collapsible Region Bar */}
       <View style={styles.topStickyArea}>
         <GlassSurface style={styles.topBarGlass} contentStyle={styles.topBarInner} intensity={50}>
-          {/* Tappable City / Region Pill */}
-          <Pressable style={styles.cityTrigger} onPress={toggleRegionPanel}>
+          {/* Tappable City / Region Pill (opens AMap / Meituan style Region Picker Sheet) */}
+          <Pressable style={styles.cityTrigger} onPress={() => setRegionModalVisible(true)}>
             <Ionicons name="location" size={15} color={theme.colors.accent} />
             <Text style={styles.cityTriggerText} numberOfLines={1}>
               {shortCity}
             </Text>
             <Ionicons
-              name={regionExpanded ? 'chevron-up' : 'chevron-down'}
+              name="chevron-down"
               size={14}
               color={theme.colors.inkSecondary}
             />
@@ -184,126 +184,6 @@ export function ExploreScreen({
             <Text style={styles.topSearchBtnText}>搜索</Text>
           </Pressable>
         </GlassSurface>
-
-        {/* Collapsible Region / Scope Drawer (Hidden by default, expands on click) */}
-        {regionExpanded ? (
-          <GlassSurface style={styles.regionDrawer} contentStyle={styles.regionDrawerInner} intensity={55}>
-            <View style={styles.regionHeader}>
-              <View style={styles.regionLocInfo}>
-                <Ionicons name="navigate-circle-outline" size={16} color={theme.colors.accent} />
-                <Text style={styles.regionTitle} numberOfLines={1}>
-                  {location.city} {location.district}
-                </Text>
-                <Text style={styles.regionScopeTag}>
-                  {searchScope === 'nearby' ? '附近 5km' : '全城'}
-                </Text>
-              </View>
-              <Pressable
-                style={styles.gpsMiniBtn}
-                onPress={() => {
-                  onLocateGps();
-                  toggleRegionPanel();
-                }}
-                disabled={locating}
-              >
-                {locating ? (
-                  <ActivityIndicator size="small" color={theme.colors.accent} />
-                ) : (
-                  <>
-                    <Ionicons name="locate" size={13} color={theme.colors.accent} />
-                    <Text style={styles.gpsMiniText}>当前定位</Text>
-                  </>
-                )}
-              </Pressable>
-            </View>
-
-            {/* Scope Toggle */}
-            <View style={styles.scopeRow}>
-              <Pressable
-                style={[styles.scopeBtn, searchScope === 'nearby' && styles.scopeBtnActive]}
-                onPress={() => {
-                  onChangeScope('nearby');
-                  toggleRegionPanel();
-                }}
-              >
-                <Ionicons
-                  name="radio-outline"
-                  size={14}
-                  color={searchScope === 'nearby' ? '#fff' : theme.colors.inkSecondary}
-                />
-                <Text style={[styles.scopeText, searchScope === 'nearby' && styles.scopeTextActive]}>
-                  附近探索 (5km)
-                </Text>
-              </Pressable>
-              <Pressable
-                style={[styles.scopeBtn, searchScope === 'city' && styles.scopeBtnActive]}
-                onPress={() => {
-                  onChangeScope('city');
-                  toggleRegionPanel();
-                }}
-              >
-                <Ionicons
-                  name="business-outline"
-                  size={14}
-                  color={searchScope === 'city' ? '#fff' : theme.colors.inkSecondary}
-                />
-                <Text style={[styles.scopeText, searchScope === 'city' && styles.scopeTextActive]}>
-                  看全城 ({shortCity})
-                </Text>
-              </Pressable>
-            </View>
-
-            {/* Switch City / Landmark */}
-            <View style={styles.destInputRow}>
-              <Ionicons name="paper-plane-outline" size={15} color={theme.colors.accent} />
-              <TextInput
-                style={styles.destInput}
-                value={destinationInput}
-                onChangeText={onChangeDestinationInput}
-                onSubmitEditing={() => {
-                  onSubmitDestination();
-                  toggleRegionPanel();
-                }}
-                returnKeyType="go"
-                placeholder="切换城市或地标（如：成都、西湖、重庆解放碑）"
-                placeholderTextColor={theme.colors.inkMuted}
-              />
-              <Pressable
-                style={styles.destGoBtn}
-                onPress={() => {
-                  onSubmitDestination();
-                  toggleRegionPanel();
-                }}
-                disabled={resolvingDestination}
-              >
-                {resolvingDestination ? (
-                  <ActivityIndicator size="small" color="#fff" />
-                ) : (
-                  <Text style={styles.destGoBtnText}>切换</Text>
-                )}
-              </Pressable>
-            </View>
-
-            {destinationError ? <Text style={styles.warnText}>{destinationError}</Text> : null}
-
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.quickRow}>
-              {QUICK_DESTINATIONS.map((cityName) => (
-                <Pressable
-                  key={cityName}
-                  style={styles.destChip}
-                  onPress={() => {
-                    onChangeDestinationInput(cityName);
-                    onSubmitDestination(cityName);
-                    toggleRegionPanel();
-                  }}
-                >
-                  <Ionicons name="location-outline" size={12} color={theme.colors.accent} />
-                  <Text style={styles.destChipText}>{cityName}</Text>
-                </Pressable>
-              ))}
-            </ScrollView>
-          </GlassSurface>
-        ) : null}
 
         {/* Quick Category / Keyword Chips */}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.quickChipsBar}>
@@ -645,7 +525,190 @@ export function ExploreScreen({
         )}
       </ScrollView>
 
-      {/* Compact Liquid Glass Floating AI Planner Pill (Unobtrusive corner FAB, only expands badge when POIs selected) */}
+      {/* AMap / Meituan Style Region & City Selector Bottom Sheet */}
+      <Modal
+        visible={regionModalVisible}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setRegionModalVisible(false)}
+      >
+        <View style={styles.sheetBackdrop}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setRegionModalVisible(false)} />
+          <View style={styles.sheetPanel}>
+            <View style={styles.sheetHandle} />
+            <View style={styles.sheetHeader}>
+              <View style={styles.sheetTitleRow}>
+                <Ionicons name="location" size={18} color={theme.colors.accent} />
+                <Text style={styles.sheetTitle}>选择探索地区</Text>
+              </View>
+              <Pressable style={styles.sheetCloseBtn} onPress={() => setRegionModalVisible(false)}>
+                <Ionicons name="close" size={19} color={theme.colors.inkSecondary} />
+              </Pressable>
+            </View>
+
+            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.sheetScroll}>
+              {/* Current GPS Location Card */}
+              <View style={styles.gpsCard}>
+                <View style={styles.gpsCardLeft}>
+                  <View style={styles.gpsBadgeRow}>
+                    <View style={[styles.gpsStatusDot, !location.isSimulated && styles.gpsStatusDotLive]} />
+                    <Text style={styles.gpsBadgeText}>
+                      {location.isSimulated ? '当前探索区域' : 'GPS 实时定位'}
+                    </Text>
+                  </View>
+                  <Text style={styles.gpsCityLine}>
+                    {location.city} {location.district}
+                  </Text>
+                  <Text style={styles.gpsAddrLine} numberOfLines={1}>
+                    {location.address}
+                  </Text>
+                </View>
+                <Pressable
+                  style={styles.relocateBtn}
+                  onPress={() => {
+                    onLocateGps();
+                    setRegionModalVisible(false);
+                  }}
+                  disabled={locating}
+                >
+                  {locating ? (
+                    <ActivityIndicator size="small" color={theme.colors.accent} />
+                  ) : (
+                    <>
+                      <Ionicons name="locate" size={15} color={theme.colors.accent} />
+                      <Text style={styles.relocateBtnText}>重新定位</Text>
+                    </>
+                  )}
+                </Pressable>
+              </View>
+
+              {/* Scope Switcher */}
+              <Text style={styles.sheetSectionLabel}>探索范围</Text>
+              <View style={styles.scopeRow}>
+                <Pressable
+                  style={[styles.scopeBtn, searchScope === 'nearby' && styles.scopeBtnActive]}
+                  onPress={() => {
+                    onChangeScope('nearby');
+                    setRegionModalVisible(false);
+                  }}
+                >
+                  <Ionicons
+                    name="radio-outline"
+                    size={15}
+                    color={searchScope === 'nearby' ? '#fff' : theme.colors.inkSecondary}
+                  />
+                  <Text style={[styles.scopeText, searchScope === 'nearby' && styles.scopeTextActive]}>
+                    附近探索 (5km)
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.scopeBtn, searchScope === 'city' && styles.scopeBtnActive]}
+                  onPress={() => {
+                    onChangeScope('city');
+                    setRegionModalVisible(false);
+                  }}
+                >
+                  <Ionicons
+                    name="business-outline"
+                    size={15}
+                    color={searchScope === 'city' ? '#fff' : theme.colors.inkSecondary}
+                  />
+                  <Text style={[styles.scopeText, searchScope === 'city' && styles.scopeTextActive]}>
+                    看全城 ({shortCity})
+                  </Text>
+                </Pressable>
+              </View>
+
+              {/* Search City or Business District */}
+              <Text style={styles.sheetSectionLabel}>切换城市或商圈</Text>
+              <View style={styles.destInputRow}>
+                <Ionicons name="search-outline" size={16} color={theme.colors.inkMuted} />
+                <TextInput
+                  style={styles.destInput}
+                  value={destinationInput}
+                  onChangeText={onChangeDestinationInput}
+                  onSubmitEditing={() => {
+                    onSubmitDestination();
+                    setRegionModalVisible(false);
+                  }}
+                  returnKeyType="go"
+                  placeholder="输入城市、区县或商圈（如：成都、西湖、解放碑）"
+                  placeholderTextColor={theme.colors.inkMuted}
+                />
+                <Pressable
+                  style={styles.destGoBtn}
+                  onPress={() => {
+                    onSubmitDestination();
+                    setRegionModalVisible(false);
+                  }}
+                  disabled={resolvingDestination}
+                >
+                  {resolvingDestination ? (
+                    <ActivityIndicator size="small" color="#fff" />
+                  ) : (
+                    <Text style={styles.destGoBtnText}>切换</Text>
+                  )}
+                </Pressable>
+              </View>
+              {destinationError ? <Text style={styles.warnText}>{destinationError}</Text> : null}
+
+              {/* Visited Cities Quick Access */}
+              {visitedCitiesSummary.length > 0 ? (
+                <>
+                  <Text style={styles.sheetSectionLabel}>我曾去过的城市</Text>
+                  <View style={styles.visitedCitiesRow}>
+                    {visitedCitiesSummary.map((item) => (
+                      <Pressable
+                        key={item.city}
+                        style={styles.visitedCityChip}
+                        onPress={() => {
+                          onChangeDestinationInput(item.city);
+                          onSubmitDestination(item.city);
+                          setRegionModalVisible(false);
+                        }}
+                      >
+                        <Ionicons name="checkmark-circle" size={13} color={theme.colors.spot} />
+                        <Text style={styles.visitedCityText}>{item.city}</Text>
+                        <Text style={styles.visitedCityCount}>{item.count}处</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                </>
+              ) : null}
+
+              {/* Popular Cities 3-Column Grid */}
+              <Text style={styles.sheetSectionLabel}>热门目的地城市</Text>
+              <View style={styles.cityGrid}>
+                {QUICK_DESTINATIONS.map((cityName) => {
+                  const active = shortCity === cityName;
+                  return (
+                    <Pressable
+                      key={cityName}
+                      style={[styles.cityGridCell, active && styles.cityGridCellActive]}
+                      onPress={() => {
+                        onChangeDestinationInput(cityName);
+                        onSubmitDestination(cityName);
+                        setRegionModalVisible(false);
+                      }}
+                    >
+                      <Ionicons
+                        name="location-outline"
+                        size={13}
+                        color={active ? '#fff' : theme.colors.accent}
+                      />
+                      <Text style={[styles.cityGridText, active && styles.cityGridTextActive]}>
+                        {cityName}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Compact Liquid Glass Floating AI Planner Pill */}
       <Pressable style={styles.fabTouch} onPress={onGoToPlanner}>
         <GlassSurface tint="dark" intensity={55} style={styles.fabGlass} contentStyle={styles.fabInner}>
           <Ionicons name="sparkles" size={15} color="#FDE68A" />
@@ -1099,4 +1162,108 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '800',
   },
+  sheetBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(28, 25, 23, 0.48)',
+    justifyContent: 'flex-end',
+  },
+  sheetPanel: {
+    backgroundColor: theme.colors.surface,
+    borderTopLeftRadius: 26,
+    borderTopRightRadius: 26,
+    maxHeight: '80%',
+    paddingHorizontal: 18,
+    paddingTop: 10,
+    paddingBottom: 28,
+  },
+  sheetHandle: {
+    width: 38,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: '#D6D3D1',
+    alignSelf: 'center',
+    marginBottom: 10,
+  },
+  sheetHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  sheetTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  sheetTitle: { fontSize: 17, fontWeight: '800', color: theme.colors.ink },
+  sheetCloseBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: theme.colors.bg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sheetScroll: { gap: 12, paddingBottom: 10 },
+  gpsCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    backgroundColor: theme.colors.bg,
+    borderRadius: 16,
+    padding: 13,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  gpsCardLeft: { flex: 1, gap: 2 },
+  gpsBadgeRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  gpsStatusDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: theme.colors.accent },
+  gpsStatusDotLive: { backgroundColor: '#16A34A' },
+  gpsBadgeText: { fontSize: 11, fontWeight: '700', color: theme.colors.inkMuted },
+  gpsCityLine: { fontSize: 16, fontWeight: '800', color: theme.colors.ink },
+  gpsAddrLine: { fontSize: 11.5, color: theme.colors.inkSecondary },
+  relocateBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: theme.colors.accentSoft,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: theme.radius.pill,
+  },
+  relocateBtnText: { fontSize: 12, fontWeight: '800', color: theme.colors.accent },
+  sheetSectionLabel: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: theme.colors.inkMuted,
+    marginTop: 2,
+  },
+  visitedCitiesRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  visitedCityChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: theme.colors.spotSoft,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: theme.radius.pill,
+  },
+  visitedCityText: { fontSize: 12.5, fontWeight: '700', color: theme.colors.spot },
+  visitedCityCount: { fontSize: 11, fontWeight: '600', color: theme.colors.inkSecondary },
+  cityGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 9 },
+  cityGridCell: {
+    width: '31%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    backgroundColor: theme.colors.bg,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: 12,
+    paddingVertical: 10,
+  },
+  cityGridCellActive: {
+    backgroundColor: theme.colors.ink,
+    borderColor: theme.colors.ink,
+  },
+  cityGridText: { fontSize: 13, fontWeight: '700', color: theme.colors.ink },
+  cityGridTextActive: { color: '#fff' },
 });

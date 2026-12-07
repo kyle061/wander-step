@@ -13,6 +13,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { ActiveRouteSession, IntensityMode, LocationInfo, Poi, RoutePlan, VisitedSpot } from '../types';
 import { theme } from '../theme';
 import { RouteMapCard, openAmapNavigation } from '../components/RouteMapCard';
+import { RouteProgressTrack } from '../components/RouteProgressTrack';
 import { findVisitedSpotMatch, formatVisitDateShort } from '../services/cloudSyncService';
 
 interface Props {
@@ -34,6 +35,7 @@ interface Props {
   onChangePreference: (val: string) => void;
   onGeneratePlan: () => void;
   onSelectSavedPlan: (plan: RoutePlan) => void;
+  onRemovePlan: (planId: string) => void;
   onStartRoute: (plan: RoutePlan) => void;
   onStopRoute: () => void;
   onToggleStopCompleted: (stopId: string) => void;
@@ -96,6 +98,7 @@ export function PlannerScreen({
   onChangePreference,
   onGeneratePlan,
   onSelectSavedPlan,
+  onRemovePlan,
   onStartRoute,
   onStopRoute,
   onToggleStopCompleted,
@@ -109,6 +112,7 @@ export function PlannerScreen({
   const nextUncompletedStop = plan
     ? plan.stops.find((s) => !completedStopIds.includes(s.id)) || null
     : null;
+  const gpsOrigin = !location.isSimulated ? { lat: location.lat, lng: location.lng } : null;
 
   return (
     <ScrollView style={styles.root} contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
@@ -169,10 +173,10 @@ export function PlannerScreen({
         {error ? <Text style={styles.errorText}>{error}</Text> : null}
       </View>
 
-      {/* Saved / Previously Planned Routes */}
+      {/* Saved / Previously Started Routes */}
       {savedPlans.length > 0 ? (
         <View style={styles.savedWrap}>
-          <Text style={styles.savedHeader}>已规划的历史路线（点击切换或开启）</Text>
+          <Text style={styles.savedHeader}>已开启的历史行程（点击切换或移除）</Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.savedRow}>
             {savedPlans.slice(0, 8).map((item) => {
               const selected = plan?.id === item.id;
@@ -191,6 +195,19 @@ export function PlannerScreen({
                     <Text style={[styles.savedChipBadge, selected && styles.savedChipTextLight]}>
                       {running ? '进行中' : `${item.stops.length}站`}
                     </Text>
+                    <Pressable
+                      hitSlop={8}
+                      onPress={(e) => {
+                        e.stopPropagation();
+                        onRemovePlan(item.id);
+                      }}
+                    >
+                      <Ionicons
+                        name="close-circle"
+                        size={15}
+                        color={selected ? 'rgba(255,255,255,0.75)' : theme.colors.inkMuted}
+                      />
+                    </Pressable>
                   </View>
                   <Text
                     style={[styles.savedChipTitle, selected && styles.savedChipTextLight]}
@@ -230,7 +247,13 @@ export function PlannerScreen({
               })()}
             </View>
 
-            <Text style={styles.planTitle}>{plan.title}</Text>
+            <View style={styles.planTitleRow}>
+              <Text style={styles.planTitle}>{plan.title}</Text>
+              <Pressable style={styles.removePlanBtn} onPress={() => onRemovePlan(plan.id)}>
+                <Ionicons name="trash-outline" size={14} color={theme.colors.danger} />
+                <Text style={styles.removePlanText}>移除</Text>
+              </Pressable>
+            </View>
             <Text style={styles.planSummary}>{plan.summary}</Text>
 
             <View style={styles.metricsRow}>
@@ -257,36 +280,83 @@ export function PlannerScreen({
               <Text style={styles.adviceText}>{plan.paceAdvice}</Text>
             </View>
 
-            {/* Start / Background Active Route Control (Minimal) */}
+            {/* Start / Background Active Route Control (Minimal + Current Location Nav) */}
             {isThisPlanActive ? (
               <View style={styles.activeRouteRow}>
                 <View style={styles.activeStatusLeft}>
                   <View style={styles.activePulseDot} />
-                  <Text style={styles.activeStatusTitle}>
-                    {nextUncompletedStop ? `进行中 · 下一站 ${nextUncompletedStop.name}` : '已全部打卡完成'}
+                  <Text style={styles.activeStatusTitle} numberOfLines={1}>
+                    {nextUncompletedStop ? `下一站 ${nextUncompletedStop.name}` : '已全部打卡完成'}
                   </Text>
                 </View>
-                <Pressable style={styles.stopRoutePill} onPress={onStopRoute}>
-                  <Text style={styles.stopRoutePillText}>结束</Text>
-                </Pressable>
+                <View style={styles.activeActionBtns}>
+                  {nextUncompletedStop ? (
+                    <Pressable
+                      style={styles.navNowPill}
+                      onPress={() =>
+                        openAmapNavigation(
+                          nextUncompletedStop.lat,
+                          nextUncompletedStop.lng,
+                          nextUncompletedStop.name,
+                          nextUncompletedStop.transitMode || 'walk',
+                          gpsOrigin
+                        )
+                      }
+                    >
+                      <Ionicons name="navigate" size={13} color="#fff" />
+                      <Text style={styles.navNowPillText}>出发导航</Text>
+                    </Pressable>
+                  ) : null}
+                  <Pressable style={styles.stopRoutePill} onPress={onStopRoute}>
+                    <Text style={styles.stopRoutePillText}>结束</Text>
+                  </Pressable>
+                </View>
               </View>
             ) : (
-              <Pressable
-                style={styles.startRouteBtn}
-                onPress={() => onStartRoute(plan)}
-                disabled={startingRoute}
-              >
-                {startingRoute ? (
-                  <ActivityIndicator color="#fff" size="small" />
-                ) : (
-                  <>
-                    <Ionicons name="play-circle" size={18} color="#fff" />
-                    <Text style={styles.startRouteBtnTitle}>开启此路线</Text>
-                  </>
-                )}
-              </Pressable>
+              <View style={styles.startActionRow}>
+                <Pressable
+                  style={[styles.startRouteBtn, { flex: 1 }]}
+                  onPress={() => onStartRoute(plan)}
+                  disabled={startingRoute}
+                >
+                  {startingRoute ? (
+                    <ActivityIndicator color="#fff" size="small" />
+                  ) : (
+                    <>
+                      <Ionicons name="play-circle" size={18} color="#fff" />
+                      <Text style={styles.startRouteBtnTitle}>开启此路线</Text>
+                    </>
+                  )}
+                </Pressable>
+                {plan.stops[0] ? (
+                  <Pressable
+                    style={styles.navStartBtn}
+                    onPress={() =>
+                      openAmapNavigation(
+                        plan.stops[0].lat,
+                        plan.stops[0].lng,
+                        plan.stops[0].name,
+                        plan.stops[0].transitMode || 'walk',
+                        gpsOrigin
+                      )
+                    }
+                  >
+                    <Ionicons name="navigate" size={16} color={theme.colors.accent} />
+                    <Text style={styles.navStartBtnText}>去起点</Text>
+                  </Pressable>
+                ) : null}
+              </View>
             )}
           </View>
+
+          {/* Cyber-Tech Segmented Destination Progress Bar with Cartoon Avatar */}
+          <RouteProgressTrack
+            stops={plan.stops}
+            completedStopIds={completedStopIds}
+            distanceToNextMeters={isThisPlanActive ? distanceToNextMeters : null}
+            isActive={isThisPlanActive}
+            onPressStop={onOpenDetail}
+          />
 
           <RouteMapCard origin={{ lat: location.lat, lng: location.lng }} stops={plan.stops} />
 
@@ -418,7 +488,7 @@ export function PlannerScreen({
                         style={styles.navLink}
                         onPress={(e) => {
                           e.stopPropagation();
-                          openAmapNavigation(stop.lat, stop.lng, stop.name, stop.transitMode || 'walk');
+                          openAmapNavigation(stop.lat, stop.lng, stop.name, stop.transitMode || 'walk', gpsOrigin);
                         }}
                       >
                         <Ionicons name="navigate-outline" size={13} color={theme.colors.accent} />
@@ -521,7 +591,20 @@ const styles = StyleSheet.create({
   subwaySummaryText: { color: theme.colors.blue },
   walkSummaryPill: { backgroundColor: theme.colors.spotSoft },
   walkSummaryText: { color: theme.colors.spot },
-  planTitle: { fontSize: 19, fontWeight: '800', color: theme.colors.ink },
+  planTitleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+  planTitle: { flex: 1, fontSize: 19, fontWeight: '800', color: theme.colors.ink },
+  removePlanBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: theme.radius.pill,
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+  },
+  removePlanText: { fontSize: 11.5, fontWeight: '700', color: theme.colors.danger },
   planSummary: { fontSize: 13, color: theme.colors.inkSecondary, lineHeight: 19 },
   metricsRow: {
     flexDirection: 'row',
@@ -562,6 +645,28 @@ const styles = StyleSheet.create({
   savedChipBadge: { fontSize: 10.5, fontWeight: '600', color: theme.colors.inkMuted, marginLeft: 'auto' },
   savedChipTitle: { fontSize: 12.5, fontWeight: '700', color: theme.colors.ink },
   savedChipTextLight: { color: '#fff' },
+  startActionRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  navStartBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 13,
+    paddingVertical: 11,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.accentSoft,
+  },
+  navStartBtnText: { fontSize: 13, fontWeight: '800', color: theme.colors.accent },
+  activeActionBtns: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  navNowPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: theme.radius.pill,
+    backgroundColor: theme.colors.accent,
+  },
+  navNowPillText: { fontSize: 12, fontWeight: '800', color: '#fff' },
   startRouteBtn: {
     flexDirection: 'row',
     alignItems: 'center',

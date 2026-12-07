@@ -75,7 +75,7 @@
     },
     "android": {
       "package": "com.wanderstep.app",
-      "versionCode": 6,
+      "versionCode": 7,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#C85A32"
@@ -136,6 +136,7 @@
       "expo-font",
       "react-native-health-connect",
       "./plugins/withHealthConnectSetup",
+      "./plugins/withNativeLiveCapsule",
       "./plugins/withAmapQueries"
     ],
     "extra": {

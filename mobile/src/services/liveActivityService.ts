@@ -13,6 +13,20 @@ interface NativeLiveActivityBridge {
   endActivity?: () => Promise<void>;
 }
 
+interface NativeAndroidCapsuleBridge {
+  startOrUpdateCapsule?: (payload: Record<string, any>) => Promise<boolean>;
+  stopCapsule?: () => Promise<boolean>;
+}
+
+function getNativeAndroidCapsuleBridge(): NativeAndroidCapsuleBridge | null {
+  if (Platform.OS !== 'android') return null;
+  const candidate = (NativeModules as any).WanderStepLiveCapsule || null;
+  if (candidate && typeof candidate.startOrUpdateCapsule === 'function') {
+    return candidate as NativeAndroidCapsuleBridge;
+  }
+  return null;
+}
+
 function getNativeDynamicIslandBridge(): NativeLiveActivityBridge | null {
   if (Platform.OS !== 'ios') return null;
   const candidate =
@@ -171,7 +185,29 @@ export async function startOrUpdateLiveRouteDisplay(params: {
     }
   }
 
-  // 2. Background Live Capsule / Persistent Ongoing Notification (Android Fluid Cloud / Lock Screen / iOS)
+  // 2. Native Android Top Capsule / Live Updates (Android 14-16 / ColorOS Fluid Cloud)
+  const androidCapsule = getNativeAndroidCapsuleBridge();
+  if (androidCapsule && androidCapsule.startOrUpdateCapsule) {
+    try {
+      const shortLine = nextStop?.transitDetail?.lines?.[0] || '';
+      const chipText = nextStop
+        ? `${shortLine ? `${shortLine} ` : ''}${distStr || nextStop.name}`.trim().slice(0, 18)
+        : `完成 ${completedCount}/${totalCount}`;
+      await androidCapsule.startOrUpdateCapsule({
+        title,
+        body,
+        chipText,
+        subText: `已打卡 ${completedCount}/${totalCount}`,
+        completedCount,
+        totalCount,
+      });
+      return 'dynamic_island';
+    } catch {
+      // fall through to expo-notifications fallback
+    }
+  }
+
+  // 3. Fallback: Persistent Ongoing Notification (Android / iOS)
   if (Platform.OS !== 'web') {
     try {
       await initNotifications();
@@ -213,6 +249,15 @@ export async function stopLiveRouteDisplay(): Promise<void> {
   if (bridge?.endActivity) {
     try {
       await bridge.endActivity();
+    } catch {
+      // ignore
+    }
+  }
+
+  const androidCapsule = getNativeAndroidCapsuleBridge();
+  if (androidCapsule?.stopCapsule) {
+    try {
+      await androidCapsule.stopCapsule();
     } catch {
       // ignore
     }

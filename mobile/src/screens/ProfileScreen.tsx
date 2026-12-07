@@ -17,7 +17,7 @@ import * as Location from 'expo-location';
 import { Pedometer } from 'expo-sensors';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import { ClientConfig, DailyStepRecord, RoutePlan, VisitedSpot } from '../types';
+import { ClientConfig, RoutePlan, VisitedSpot } from '../types';
 import { getServerUrl, setServerUrl } from '../services/api';
 import { formatVisitDateShort } from '../services/cloudSyncService';
 import { StepRingCard } from '../components/StepRingCard';
@@ -28,9 +28,9 @@ interface Props {
   currentSteps: number;
   strideCm: number;
   plan: RoutePlan | null;
+  savedPlans: RoutePlan[];
   completedStopIds: string[];
   visitedSpots: VisitedSpot[];
-  dailyStepsHistory: DailyStepRecord[];
   clientConfig: ClientConfig | null;
   healthGranted: boolean;
   calibratingHealth: boolean;
@@ -39,6 +39,8 @@ interface Props {
   hasAvailableUpdate: boolean;
   checkingUpdate: boolean;
   autoUpdateEnabled: boolean;
+  onSelectSavedPlan: (plan: RoutePlan) => void;
+  onRemovePlan: (planId: string) => void;
   onToggleAutoUpdate: (enabled: boolean) => void;
   onCheckUpdate: () => Promise<void>;
   onRequestHealthPermission: () => Promise<void>;
@@ -59,9 +61,9 @@ export function ProfileScreen({
   currentSteps,
   strideCm,
   plan,
+  savedPlans,
   completedStopIds,
   visitedSpots,
-  dailyStepsHistory,
   clientConfig,
   healthGranted,
   calibratingHealth,
@@ -70,6 +72,8 @@ export function ProfileScreen({
   hasAvailableUpdate,
   checkingUpdate,
   autoUpdateEnabled,
+  onSelectSavedPlan,
+  onRemovePlan,
   onToggleAutoUpdate,
   onCheckUpdate,
   onRequestHealthPermission,
@@ -96,11 +100,6 @@ export function ProfileScreen({
     [visitedSpots]
   );
   const walkedKm = ((currentSteps * (strideCm / 100)) / 1000).toFixed(1);
-  const recentDays = useMemo(() => dailyStepsHistory.slice(0, 7), [dailyStepsHistory]);
-  const maxRecentSteps = useMemo(
-    () => Math.max(10000, ...recentDays.map((d) => d.steps || 0)),
-    [recentDays]
-  );
 
   const combinedHealthMotionGranted = motionGranted && healthGranted;
 
@@ -416,43 +415,56 @@ export function ProfileScreen({
             )}
           </GlassSurface>
 
-          {/* Recent Daily Step History */}
+          {/* Started Cloud Routes History (Saved only when user starts a route!) */}
           <GlassSurface style={styles.cardGlass} contentStyle={styles.cardBody}>
             <View style={styles.rowBetween}>
               <View style={styles.rowGap}>
-                <Ionicons name="stats-chart-outline" size={16} color={theme.colors.blue} />
-                <Text style={styles.cardTitle}>近期云端步数记录</Text>
+                <Ionicons name="map-outline" size={16} color={theme.colors.blue} />
+                <Text style={styles.cardTitle}>已开启的云端行程</Text>
               </View>
-              <Text style={styles.mutedSmall}>近 7 日</Text>
+              <Text style={styles.mutedSmall}>{savedPlans.length} 条</Text>
             </View>
 
-            {recentDays.length > 0 ? (
-              <View style={styles.dayList}>
-                {recentDays.map((item) => {
-                  const pct = Math.min(100, Math.max(6, Math.round((item.steps / maxRecentSteps) * 100)));
-                  return (
-                    <View key={item.date} style={styles.dayRow}>
-                      <View style={styles.dayTop}>
-                        <View style={styles.rowGap}>
-                          <Ionicons name="calendar-outline" size={13} color={theme.colors.inkMuted} />
-                          <Text style={styles.dayDate}>{item.date}</Text>
-                        </View>
-                        <Text style={styles.daySteps}>{item.steps.toLocaleString()} 步</Text>
-                      </View>
-                      <View style={styles.dayBarTrack}>
-                        <View style={[styles.dayBarFill, { width: `${pct}%` }]} />
-                      </View>
+            {savedPlans.length > 0 ? (
+              <View style={styles.visitList}>
+                {savedPlans.map((item) => (
+                  <Pressable
+                    key={item.id}
+                    style={styles.visitRow}
+                    onPress={() => onSelectSavedPlan(item)}
+                  >
+                    <View style={[styles.visitIcon, { backgroundColor: theme.colors.blueSoft }]}>
+                      <Ionicons name="navigate-outline" size={16} color={theme.colors.blue} />
                     </View>
-                  );
-                })}
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.visitName} numberOfLines={1}>
+                        {item.title}
+                      </Text>
+                      <Text style={styles.visitMeta} numberOfLines={1}>
+                        {item.city} · {item.stops.length} 段目的地 · {item.intensityLabel}
+                      </Text>
+                    </View>
+                    <Pressable
+                      hitSlop={8}
+                      onPress={(e) => {
+                        e.stopPropagation();
+                        onRemovePlan(item.id);
+                      }}
+                    >
+                      <Ionicons name="trash-outline" size={16} color={theme.colors.danger} />
+                    </Pressable>
+                  </Pressable>
+                ))}
               </View>
             ) : (
               <View style={styles.emptyCardInner}>
                 <View style={[styles.emptyMiniIcon, { backgroundColor: theme.colors.blueSoft }]}>
-                  <Ionicons name="walk-outline" size={24} color={theme.colors.blue} />
+                  <Ionicons name="compass-outline" size={24} color={theme.colors.blue} />
                 </View>
-                <Text style={styles.emptyMiniTitle}>步数记录将自动汇总</Text>
-                <Text style={styles.emptyMiniSub}>每日凌晨与空闲时段自动同步至云端，方便随时回看历史步行趋势。</Text>
+                <Text style={styles.emptyMiniTitle}>暂无已开启的行程记录</Text>
+                <Text style={styles.emptyMiniSub}>
+                  仅在点击「开启此路线」后才会把完整路线同步到云端保存，步数仅保留在本机。
+                </Text>
               </View>
             )}
           </GlassSurface>

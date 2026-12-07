@@ -10,7 +10,6 @@ import {
   ActiveRouteSession,
   AppReleaseInfo,
   ClientConfig,
-  DailyStepRecord,
   IntensityMode,
   Poi,
   RoutePlan,
@@ -31,10 +30,10 @@ import {
   performCloudUpload,
   recordVisitedSpotLocal,
   registerAutoBackgroundSync,
+  removeLocalPlan,
   removeVisitedSpotLocal,
   saveLocalPlan,
   saveLocalStrideCm,
-  upsertLocalDailySteps,
 } from './src/services/cloudSyncService';
 import {
   calibratePersonalStride,
@@ -119,9 +118,8 @@ function MainApp() {
   const [planError, setPlanError] = useState<string | null>(null);
   const [completedStopIds, setCompletedStopIds] = useState<string[]>([]);
 
-  // Cloud sync, visit history & active background route states
+  // Cloud sync, visit history & active background route states (steps stay local-only)
   const [visitedSpots, setVisitedSpots] = useState<VisitedSpot[]>([]);
-  const [dailyStepsMap, setDailyStepsMap] = useState<Record<string, DailyStepRecord>>({});
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [activeSession, setActiveSession] = useState<ActiveRouteSession | null>(null);
   const [distanceToNextMeters, setDistanceToNextMeters] = useState<number | null>(null);
@@ -151,14 +149,6 @@ function MainApp() {
     locationRef.current = location;
   }, [location]);
 
-  const dailyStepsHistory = useMemo(
-    () =>
-      Object.values(dailyStepsMap).sort((a, b) =>
-        String(b.date || '').localeCompare(String(a.date || ''))
-      ),
-    [dailyStepsMap]
-  );
-
   const nextActiveStop = useMemo(() => getNextUncompletedStop(activeSession), [activeSession]);
 
   const scheduleIdleCloudUpload = useCallback(() => {
@@ -170,7 +160,6 @@ function MainApp() {
         .then((res) => {
           if (res) {
             setVisitedSpots(res.visitedSpots);
-            setDailyStepsMap(res.dailySteps);
             setSavedPlans(res.savedPlans);
             setLastSyncedAt(res.lastSyncedAt);
           }
@@ -287,7 +276,6 @@ function MainApp() {
       if (mounted) {
         setStrideProfile(local.strideProfile);
         setVisitedSpots(local.visitedSpots);
-        setDailyStepsMap(local.dailySteps);
         setSavedPlans(local.savedPlans);
         setLastSyncedAt(local.lastSyncedAt);
         if (local.activeSession?.isActive) {
@@ -303,7 +291,6 @@ function MainApp() {
       if (!mounted) return;
       setStrideProfile(hydrated.strideProfile);
       setVisitedSpots(hydrated.visitedSpots);
-      setDailyStepsMap(hydrated.dailySteps);
       setSavedPlans(hydrated.savedPlans);
       setLastSyncedAt(hydrated.lastSyncedAt);
 
@@ -398,7 +385,6 @@ function MainApp() {
         loadLocalSnapshot()
           .then((snap) => {
             setVisitedSpots(snap.visitedSpots);
-            setDailyStepsMap(snap.dailySteps);
             setSavedPlans(snap.savedPlans);
             setLastSyncedAt(snap.lastSyncedAt);
             if (snap.activeSession?.isActive) {
@@ -411,22 +397,6 @@ function MainApp() {
     });
     return () => sub.remove();
   }, []);
-
-  // Auto-persist daily steps & schedule silent cloud upload when steps or completed stops change
-  useEffect(() => {
-    if (currentSteps <= 0 && completedStopIds.length === 0) return;
-    upsertLocalDailySteps({
-      steps: currentSteps,
-      plannedSteps: plan?.metrics.totalEstimatedSteps || 0,
-      strideCm,
-      completedStopIds,
-    })
-      .then((updatedMap) => {
-        setDailyStepsMap(updatedMap);
-        scheduleIdleCloudUpload();
-      })
-      .catch(() => {});
-  }, [currentSteps, plan?.metrics.totalEstimatedSteps, strideCm, completedStopIds, scheduleIdleCloudUpload]);
 
   // Foreground continuous GPS watcher while an active route is running (auto check-in <= 120m)
   useEffect(() => {
@@ -622,9 +592,7 @@ function MainApp() {
       });
       setPlan(res.plan);
       setCompletedStopIds([]);
-      const updatedPlans = await saveLocalPlan(res.plan);
-      setSavedPlans(updatedPlans);
-      scheduleIdleCloudUpload();
+      // Only persist & upload the full route to cloud when the user explicitly starts ("开启此路线")
     } catch (err: any) {
       setPlanError(err?.message || '生成路线失败，请检查后端服务');
     } finally {
@@ -639,12 +607,12 @@ function MainApp() {
     userPreference,
     strideCm,
     pois,
-    scheduleIdleCloudUpload,
   ]);
 
   const handleSelectSavedPlan = useCallback(
     (selected: RoutePlan) => {
       setPlan(selected);
+      setActiveTab('planner');
       if (activeSession?.isActive && activeSession.planId === selected.id) {
         setCompletedStopIds(activeSession.completedStopIds || []);
       } else {
@@ -654,10 +622,42 @@ function MainApp() {
     [activeSession]
   );
 
+  const handleRemovePlan = useCallback(
+    (planId: string) => {
+      Alert.alert('移除规划行程', '确定移除这条规划行程吗？若行程正在运行将同步结束后台挂起。', [
+        { text: '取消', style: 'cancel' },
+        {
+          text: '确定移除',
+          style: 'destructive',
+          onPress: async () => {
+            if (activeSession?.isActive && activeSession.planId === planId) {
+              await stopActiveRoute();
+              setActiveSession(null);
+              setDistanceToNextMeters(null);
+            }
+            const remaining = await removeLocalPlan(planId);
+            setSavedPlans(remaining);
+            setPlan((prev) => (prev?.id === planId ? remaining[0] || null : prev));
+            performCloudUpload('realtime')
+              .then((res) => {
+                if (res) setLastSyncedAt(res.lastSyncedAt);
+              })
+              .catch(() => {});
+          },
+        },
+      ]);
+    },
+    [activeSession]
+  );
+
   const handleStartRoute = useCallback(
     async (targetPlan: RoutePlan) => {
       setStartingRoute(true);
       try {
+        // Persist the entire route to cloud ONLY when starting this route!
+        const updatedPlans = await saveLocalPlan(targetPlan);
+        setSavedPlans(updatedPlans);
+
         const result = await startActiveRoute({
           plan: targetPlan,
           completedStopIds: plan?.id === targetPlan.id ? completedStopIds : [],
@@ -842,6 +842,7 @@ function MainApp() {
             onChangePreference={setUserPreference}
             onGeneratePlan={handleGeneratePlan}
             onSelectSavedPlan={handleSelectSavedPlan}
+            onRemovePlan={handleRemovePlan}
             onStartRoute={handleStartRoute}
             onStopRoute={handleStopRoute}
             onToggleStopCompleted={handleToggleStopCompleted}
@@ -853,9 +854,9 @@ function MainApp() {
             currentSteps={currentSteps}
             strideCm={strideCm}
             plan={plan}
+            savedPlans={savedPlans}
             completedStopIds={completedStopIds}
             visitedSpots={visitedSpots}
-            dailyStepsHistory={dailyStepsHistory}
             clientConfig={clientConfig}
             healthGranted={strideProfile.permissionStatus === 'granted'}
             calibratingHealth={calibratingStride}
@@ -864,6 +865,8 @@ function MainApp() {
             hasAvailableUpdate={Boolean(availableRelease)}
             checkingUpdate={checkingUpdate}
             autoUpdateEnabled={autoUpdateEnabled}
+            onSelectSavedPlan={handleSelectSavedPlan}
+            onRemovePlan={handleRemovePlan}
             onToggleAutoUpdate={handleToggleAutoUpdate}
             onCheckUpdate={handleManualCheckUpdate}
             onRequestHealthPermission={handleCalibrateStride}
@@ -873,7 +876,6 @@ function MainApp() {
               const synced = await hydrateFromCloud();
               setStrideProfile(synced.strideProfile);
               setVisitedSpots(synced.visitedSpots);
-              setDailyStepsMap(synced.dailySteps);
               setSavedPlans(synced.savedPlans);
               setLastSyncedAt(synced.lastSyncedAt);
             }}

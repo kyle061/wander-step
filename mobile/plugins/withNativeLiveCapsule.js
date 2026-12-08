@@ -543,10 +543,24 @@ module.exports = function withNativeLiveCapsule(config) {
   config = withMainApplication(config, (cfg) => {
     let contents = cfg.modResults.contents;
     if (!contents.includes('WanderStepLiveCapsulePackage')) {
-      contents = contents.replace(
-        /(PackageList\(this\)\.packages\.apply\s*\{)/,
-        `$1\n              add(WanderStepLiveCapsulePackage())`
-      );
+      if (/PackageList\(this\)\.packages\.apply\s*\{/.test(contents)) {
+        contents = contents.replace(
+          /(PackageList\(this\)\.packages\.apply\s*\{)/,
+          `$1\n              add(WanderStepLiveCapsulePackage())`
+        );
+      } else if (/val\s+packages\s*=\s*PackageList\(this\)\.packages/.test(contents)) {
+        contents = contents.replace(
+          /(val\s+packages\s*=\s*PackageList\(this\)\.packages[^\n]*)/,
+          `$1\n            packages.add(WanderStepLiveCapsulePackage())`
+        );
+      } else if (/return\s+packages/.test(contents)) {
+        contents = contents.replace(
+          /return\s+packages/,
+          `packages.add(WanderStepLiveCapsulePackage())\n            return packages`
+        );
+      } else {
+        throw new Error('withNativeLiveCapsule: failed to locate getPackages() in MainApplication.kt');
+      }
     }
     cfg.modResults.contents = contents;
     return cfg;

@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { fetchDirectOpenMeteoButler } from './weatherButlerService';
 import {
   ActiveRouteSession,
   AppReleaseInfo,
@@ -172,7 +173,12 @@ export async function fetchWeatherButler(params: {
   if (params.city && params.city.trim()) q.set('city', params.city.trim());
   if (params.date && params.date.trim()) q.set('date', params.date.trim());
   if (params.travelMode) q.set('travelMode', params.travelMode);
-  return apiFetch(`/api/weather-butler?${q.toString()}`);
+  try {
+    return await apiFetch<{ butler: TravelButlerReport }>(`/api/weather-butler?${q.toString()}`);
+  } catch {
+    const direct = await fetchDirectOpenMeteoButler(params);
+    return { butler: direct };
+  }
 }
 
 export async function createRoutePlan(body: {

@@ -75,7 +75,7 @@
     },
     "android": {
       "package": "com.wanderstep.app",
-      "versionCode": 19,
+      "versionCode": 20,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#C85A32"

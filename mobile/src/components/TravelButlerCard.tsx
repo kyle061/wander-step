@@ -107,21 +107,34 @@ export function TravelButlerCard({
         <View style={styles.reportWrap}>
           {/* Hero Weather Strip */}
           <View style={styles.weatherHero}>
-            <View style={styles.weatherHeroLeft}>
+            <View style={styles.weatherHeroTop}>
               <Ionicons
                 name={getWeatherIonicon(butler.weather.icon)}
-                size={28}
+                size={26}
                 color={butler.needsUmbrella ? '#2563EB' : '#D97706'}
               />
-              <View>
-                <Text style={styles.weatherMain}>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.weatherMain} numberOfLines={1}>
                   {butler.weather.condition} · {Math.round(butler.weather.tempMin)}° ~{' '}
                   {Math.round(butler.weather.tempMax)}°C
                 </Text>
-                <Text style={styles.weatherMeta}>
-                  {butler.weekdayLabel} · 降水 {butler.weather.rainProb}% · 紫外线{' '}
-                  {butler.weather.uvIndexMax.toFixed(1)} ({butler.uvLevel}) · 风速{' '}
-                  {Math.round(butler.weather.windSpeedKmh)}km/h
+                <Text style={styles.weatherDateLine} numberOfLines={1}>
+                  {butler.weekdayLabel}
+                </Text>
+              </View>
+            </View>
+            <View style={styles.weatherTagsRow}>
+              <View style={styles.weatherTagChip}>
+                <Text style={styles.weatherTagText}>降水 {butler.weather.rainProb}%</Text>
+              </View>
+              <View style={styles.weatherTagChip}>
+                <Text style={styles.weatherTagText}>
+                  紫外线 {butler.weather.uvIndexMax.toFixed(1)} ({butler.uvLevel})
+                </Text>
+              </View>
+              <View style={styles.weatherTagChip}>
+                <Text style={styles.weatherTagText}>
+                  风速 {Math.round(butler.weather.windSpeedKmh)}km/h
                 </Text>
               </View>
             </View>
@@ -227,6 +240,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: theme.colors.border,
     gap: 11,
+    overflow: 'hidden',
   },
   headerRow: {
     flexDirection: 'row',
@@ -295,13 +309,22 @@ const styles = StyleSheet.create({
     backgroundColor: theme.colors.bg,
     borderRadius: theme.radius.md,
     padding: 11,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+    gap: 8,
+    overflow: 'hidden',
   },
-  weatherHeroLeft: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 },
+  weatherHeroTop: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   weatherMain: { fontSize: 14, fontWeight: '800', color: theme.colors.ink },
-  weatherMeta: { fontSize: 11, color: theme.colors.inkSecondary, marginTop: 2 },
+  weatherDateLine: { fontSize: 11.5, color: theme.colors.inkSecondary, marginTop: 2 },
+  weatherTagsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  weatherTagChip: {
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: theme.radius.pill,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  weatherTagText: { fontSize: 11, fontWeight: '600', color: theme.colors.inkSecondary },
   butlerSummary: {
     fontSize: 12.5,
     fontWeight: '600',

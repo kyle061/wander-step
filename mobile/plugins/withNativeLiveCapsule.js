@@ -56,16 +56,9 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
     private const val CHANNEL_ID = "wanderstep-live-updates-v2"
     private const val CHANNEL_NAME = "行程实况灵动岛"
     private const val NOTIFICATION_ID = 9001
-    private const val MARQUEE_INTERVAL_MS = 2200L
-    private const val TOTAL_ANIM_FRAMES = 16
-    private const val CHIP_WINDOW_CHARS = 6
   }
 
-  private val mainHandler = Handler(Looper.getMainLooper())
   private var promptedPromotionSettings = false
-  private var isAnimating = false
-  private var currentWalkFrame = 0
-  private var marqueeOffset = 0
   private var stableWhenMs = 0L
 
   private var lastTitle = "步履寻味"
@@ -76,39 +69,6 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
   private var lastCompleted = 0
   private var lastTotal = 1
   private var lastProgressInt = 0
-
-  private val animRunnable = object : Runnable {
-    override fun run() {
-      if (!isAnimating) return
-      // Only tick when destination text is longer than collapsed capsule window;
-      // avoids rapid notify() calls that cause ColorOS Fluid Cloud to flicker!
-      if (lastFullChip.trim().length <= CHIP_WINDOW_CHARS) {
-        isAnimating = false
-        return
-      }
-      currentWalkFrame = (currentWalkFrame + 1) % TOTAL_ANIM_FRAMES
-      marqueeOffset += 1
-      try {
-        postLiveNotification(isFrameTick = true)
-      } catch (t: Throwable) {
-        Log.w(TAG, "marquee tick failed: \${t.message}")
-      }
-      mainHandler.postDelayed(this, MARQUEE_INTERVAL_MS)
-    }
-  }
-
-  private fun currentMarqueeChip(): String {
-    val clean = lastFullChip.trim().ifEmpty { "行程中" }
-    if (clean.length <= CHIP_WINDOW_CHARS) return clean
-    val padded = clean + "  "
-    val len = padded.length
-    val start = marqueeOffset % len
-    val sb = StringBuilder(CHIP_WINDOW_CHARS)
-    for (i in 0 until CHIP_WINDOW_CHARS) {
-      sb.append(padded[(start + i) % len])
-    }
-    return sb.toString()
-  }
 
   override fun getName(): String = "WanderStepLiveCapsule"
 
@@ -183,9 +143,8 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
     val p = Paint(Paint.ANTI_ALIAS_FLAG)
     val s = size / 24f
 
-    val phase = (walkFrame % TOTAL_ANIM_FRAMES) * (2.0 * Math.PI / TOTAL_ANIM_FRAMES)
-    val tiltDeg = (sin(phase) * 8.5).toFloat()
-    val bobY = (-kotlin.math.abs(sin(phase)) * 1.1 * s).toFloat()
+    val tiltDeg = 0f
+    val bobY = 0f
 
     c.save()
     c.rotate(tiltDeg, 12f * s, 14f * s)
@@ -214,9 +173,9 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
     // Chubby upright marshmallow puppy body
     c.drawRoundRect(RectF(5.8f * s, topY + 1.2f * s, 18.2f * s, topY + 14.2f * s), 5.2f * s, 5.2f * s, p)
 
-    // Raised stubby waving arms
-    val armL = (sin(phase) * 1.5 * s).toFloat()
-    val armR = -armL
+    // Raised stubby arms (static cute pose)
+    val armL = 0f
+    val armR = 0f
     c.drawOval(RectF(3.2f * s, topY + 5.8f * s + armL, 7.6f * s, topY + 9.6f * s + armL), p)
     c.drawOval(RectF(16.4f * s, topY + 5.8f * s + armR, 20.8f * s, topY + 9.6f * s + armR), p)
 
@@ -260,15 +219,14 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
       strokeJoin = Paint.Join.ROUND
     }
 
-    // Smooth 16-frame sinusoidal dance/walk kinematics
-    val phase = (walkFrame % TOTAL_ANIM_FRAMES) * (2.0 * Math.PI / TOTAL_ANIM_FRAMES)
-    val sinP = sin(phase).toFloat()
-    val cosP = cos(phase).toFloat()
-    val tiltDeg = sinP * 9.5f
-    val bobY = (-kotlin.math.abs(sinP) * 4.5f + 1.5f) * s
-    val armSwingDeg = sinP * 20f
-    val earTilt = (sin(phase + 0.6) * 7.5).toFloat()
-    val progressFrac = (walkFrame % TOTAL_ANIM_FRAMES).toFloat() / TOTAL_ANIM_FRAMES.toFloat()
+    // Static cute Line Puppy Xiaobai pose (no flickering animation)
+    val sinP = 0f
+    val cosP = 0f
+    val tiltDeg = 0f
+    val bobY = 0f
+    val armSwingDeg = 0f
+    val earTilt = 0f
+    val progressFrac = 0f
 
     // 1. Bright clean pastel backdrop matching weather (lets black-outlined white Xiaobai pop!)
     val bgColor = when (weatherMood) {
@@ -647,11 +605,8 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
       Notification.Builder(reactContext)
     }
 
-    val largeSize = dpPx(64f).coerceIn(160, 320)
-    val largeAvatarBmp = buildLinePuppyXiaobaiBitmap(largeSize, lastMood, currentWalkFrame)
-
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-      builder.setSmallIcon(buildSmallLinePuppyIcon(lastMood, currentWalkFrame))
+      builder.setSmallIcon(buildSmallLinePuppyIcon(lastMood, 0))
     } else {
       builder.setSmallIcon(reactContext.applicationInfo.icon)
     }
@@ -660,8 +615,8 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
       stableWhenMs = System.currentTimeMillis()
     }
 
+    // Do NOT call setLargeIcon() so no extra right-side thumbnail appears on the expanded card!
     builder
-      .setLargeIcon(largeAvatarBmp)
       .setContentTitle(lastTitle)
       .setContentText(lastBody)
       .setOngoing(true)
@@ -693,10 +648,10 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
         if (!isFrameTick) Log.w(TAG, "setRequestPromotedOngoing failed: \${t.message}")
       }
 
-      val rollingChip = currentMarqueeChip()
-      invokeSetShortCriticalText(builder, rollingChip)
+      val conciseChip = lastFullChip.trim().take(8).ifEmpty { "行程中" }
+      invokeSetShortCriticalText(builder, conciseChip)
 
-      val progressStyle = buildProgressStyle(lastProgressInt, lastCompleted, lastTotal, lastMood, currentWalkFrame)
+      val progressStyle = buildProgressStyle(lastProgressInt, lastCompleted, lastTotal, lastMood, 0)
       if (progressStyle != null) {
         builder.setStyle(progressStyle)
       }
@@ -719,7 +674,7 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
       }
       Log.i(
         TAG,
-        "Posted LinePuppy Xiaobai Live Update: mood=\$lastMood, fullChip=\$lastFullChip, window=\${currentMarqueeChip()}, canPostPromoted=\$canPromoted, hasPromotable=\$hasPromotable"
+        "Posted Static LinePuppy Xiaobai Live Update: mood=\$lastMood, chip=\${lastFullChip.trim().take(8)}, canPostPromoted=\$canPromoted, hasPromotable=\$hasPromotable"
       )
       if (Build.VERSION.SDK_INT >= 36 && !canPromoted && !promptedPromotionSettings) {
         promptedPromotionSettings = true
@@ -747,16 +702,9 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
       lastTitle = if (payload.hasKey("title")) payload.getString("title") ?: "步履寻味" else "步履寻味"
       lastBody = if (payload.hasKey("body")) payload.getString("body") ?: "" else ""
       val rawChip = if (payload.hasKey("chipText")) payload.getString("chipText") ?: "行程中" else "行程中"
-      val nextFullChip = rawChip.trim().ifEmpty { "行程中" }
-      if (nextFullChip != lastFullChip) {
-        lastFullChip = nextFullChip
-        marqueeOffset = 0
-      }
+      lastFullChip = rawChip.trim().ifEmpty { "行程中" }
       lastSubText = if (payload.hasKey("subText")) payload.getString("subText") ?: "" else ""
       lastMood = if (payload.hasKey("weatherMood")) payload.getString("weatherMood") ?: "sunny_mild" else "sunny_mild"
-      if (payload.hasKey("walkFrame")) {
-        currentWalkFrame = payload.getInt("walkFrame") % 4
-      }
       lastCompleted = if (payload.hasKey("completedCount")) payload.getInt("completedCount") else 0
       lastTotal = max(1, if (payload.hasKey("totalCount")) payload.getInt("totalCount") else 1)
       val progressRatio = if (payload.hasKey("progressRatio")) {
@@ -767,19 +715,6 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
       lastProgressInt = (progressRatio * 1000.0).toInt().coerceIn(0, 1000)
 
       val ok = postLiveNotification(isFrameTick = false)
-
-      // Only run gentle marquee timer if destination text overflows the collapsed capsule
-      if (lastFullChip.length > CHIP_WINDOW_CHARS) {
-        if (!isAnimating) {
-          isAnimating = true
-          mainHandler.removeCallbacks(animRunnable)
-          mainHandler.postDelayed(animRunnable, MARQUEE_INTERVAL_MS)
-        }
-      } else {
-        isAnimating = false
-        mainHandler.removeCallbacks(animRunnable)
-      }
-
       promise.resolve(ok)
     } catch (e: Exception) {
       Log.e(TAG, "startOrUpdateCapsule failed: \${e.message}", e)
@@ -789,9 +724,7 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
 
   @ReactMethod
   fun stopCapsule(promise: Promise) {
-    isAnimating = false
     stableWhenMs = 0L
-    mainHandler.removeCallbacks(animRunnable)
     try {
       getNotificationManager().cancel(NOTIFICATION_ID)
       Log.i(TAG, "Cancelled LinePuppy Xiaobai Live Update capsule")
@@ -802,8 +735,7 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
   }
 
   override fun invalidate() {
-    isAnimating = false
-    mainHandler.removeCallbacks(animRunnable)
+    stableWhenMs = 0L
     super.invalidate()
   }
 }

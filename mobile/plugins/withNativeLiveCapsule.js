@@ -232,9 +232,10 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
     // Native Android 16 (API 36) / ColorOS 16 Live Updates: Notification.ProgressStyle + Tech Character Tracker Icon!
     var appliedProgressStyle = false
     try {
-      val progressStyleClass = Class.forName("android.app.Notification\$ProgressStyle")
-      val segmentClass = Class.forName("android.app.Notification\$ProgressStyle\$Segment")
-      val pointClass = Class.forName("android.app.Notification\$ProgressStyle\$Point")
+      val dollar = '\$'
+      val progressStyleClass = Class.forName("android.app.Notification" + dollar + "ProgressStyle")
+      val segmentClass = Class.forName("android.app.Notification" + dollar + "ProgressStyle" + dollar + "Segment")
+      val pointClass = Class.forName("android.app.Notification" + dollar + "ProgressStyle" + dollar + "Point")
 
       val ps = progressStyleClass.getDeclaredConstructor().newInstance()
       progressStyleClass.getMethod("setStyledByProgress", Boolean::class.javaPrimitiveType).invoke(ps, true)

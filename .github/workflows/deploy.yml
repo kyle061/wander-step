@@ -180,16 +180,16 @@ jobs:
           REMOTE_EOF
 
   build-android:
-    name: Build Android APK (EAS)
+    name: Build Android APK (GitHub Actions Gradle)
     runs-on: ubuntu-latest
     needs: [detect-changes]
     if: ${{ needs.detect-changes.outputs.run_android == 'true' }}
     outputs:
-      built: ${{ steps.eas.outputs.built }}
-      filename: ${{ steps.eas.outputs.filename }}
-      build_url: ${{ steps.eas.outputs.build_url }}
-      app_version: ${{ steps.eas.outputs.app_version }}
-      build_version: ${{ steps.eas.outputs.build_version }}
+      built: ${{ steps.gradle_build.outputs.built }}
+      filename: ${{ steps.gradle_build.outputs.filename }}
+      build_url: ${{ steps.gradle_build.outputs.build_url }}
+      app_version: ${{ steps.gradle_build.outputs.app_version }}
+      build_version: ${{ steps.gradle_build.outputs.build_version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -198,54 +198,96 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: 'npm'
+          cache-dependency-path: mobile/package-lock.json
 
-      - name: Check EXPO_TOKEN
-        id: check_token
-        env:
-          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-        run: |
-          if [ -z "$EXPO_TOKEN" ]; then
-            echo "⚠️ EXPO_TOKEN secret is not configured. Skipping Android EAS build."
-            echo "has_token=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_token=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Setup Expo & EAS CLI
-        if: steps.check_token.outputs.has_token == 'true'
-        uses: expo/expo-github-action@v8
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
         with:
-          eas-version: latest
-          token: ${{ secrets.EXPO_TOKEN }}
+          distribution: 'temurin'
+          java-version: '17'
 
-      - name: Build Android APK & Download Artifact
-        id: eas
-        if: steps.check_token.outputs.has_token == 'true'
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install dependencies & Prebuild Android
         working-directory: mobile
+        env:
+          EXPO_PUBLIC_API_URL: http://177.0.143.62:3001
         run: |
           npm ci
-          eas build --platform android --profile preview --non-interactive --json > android-build.json
-          node -e '
-            const fs = require("fs");
-            const raw = fs.readFileSync("android-build.json", "utf8");
-            const idx = raw.lastIndexOf("[");
-            const arr = JSON.parse(idx >= 0 ? raw.slice(idx) : raw);
-            const b = Array.isArray(arr) ? arr[0] : arr;
-            const url = b?.artifacts?.buildUrl || b?.artifacts?.applicationArchiveUrl || "";
-            if (!url) throw new Error("Missing Android APK buildUrl in EAS response");
-            const appVer = b.appVersion || "1.0.0";
-            const buildVer = b.appBuildVersion || "1";
-            const fname = `wanderstep-android-v${appVer}-b${buildVer}.apk`;
-            fs.appendFileSync(process.env.GITHUB_OUTPUT, `built=true\nfilename=${fname}\nbuild_url=${url}\napp_version=${appVer}\nbuild_version=${buildVer}\n`);
-          '
+          npx expo prebuild --platform android --clean --non-interactive
+
+      - name: Build Signed Android Release APK
+        id: gradle_build
+        working-directory: mobile
+        env:
+          EXPO_PUBLIC_API_URL: http://177.0.143.62:3001
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          chmod +x android/gradlew
+
+          # If a custom release keystore secret is provided, configure it; otherwise
+          # Expo's generated build.gradle signs release with the deterministic debug keystore
+          # so the APK is directly installable and upgradable across GitHub Actions builds.
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && [ -n "${ANDROID_KEY_ALIAS:-}" ] && [ -n "${ANDROID_KEY_PASSWORD:-}" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/release.keystore
+            cat >> android/gradle.properties <<EOF
+
+          MYAPP_UPLOAD_STORE_FILE=release.keystore
+          MYAPP_UPLOAD_KEY_ALIAS=${ANDROID_KEY_ALIAS}
+          MYAPP_UPLOAD_STORE_PASSWORD=${ANDROID_KEYSTORE_PASSWORD}
+          MYAPP_UPLOAD_KEY_PASSWORD=${ANDROID_KEY_PASSWORD}
+          EOF
+            node -e '
+              const fs = require("fs");
+              const p = "android/app/build.gradle";
+              let src = fs.readFileSync(p, "utf8");
+              if (!src.includes("MYAPP_UPLOAD_STORE_FILE")) {
+                src = src.replace(
+                  /signingConfigs\s*\{/,
+                  `signingConfigs {\n        release {\n            storeFile file(MYAPP_UPLOAD_STORE_FILE)\n            storePassword MYAPP_UPLOAD_STORE_PASSWORD\n            keyAlias MYAPP_UPLOAD_KEY_ALIAS\n            keyPassword MYAPP_UPLOAD_KEY_PASSWORD\n        }`
+                );
+                src = src.replace(
+                  /(buildTypes\s*\{[\s\S]*?release\s*\{[\s\S]*?)signingConfig\s+signingConfigs\.debug/,
+                  "$1signingConfig signingConfigs.release"
+                );
+                fs.writeFileSync(p, src, "utf8");
+              }
+            '
+          fi
+
+          (cd android && ./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a,armeabi-v7a)
+
+          APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_SRC" ]; then
+            echo "❌ Expected APK not found at $APK_SRC"
+            find android/app/build/outputs -maxdepth 4 -ls || true
+            exit 1
+          fi
+
+          APP_VER="$(node -e 'const j=require("./app.json"); console.log(j.expo.version || "1.0.0")')"
+          BUILD_VER="$(node -e 'const j=require("./app.json"); console.log(j.expo.android?.versionCode || "1")')"
+          FNAME="wanderstep-android-v${APP_VER}-b${BUILD_VER}.apk"
+
           mkdir -p ../release-assets
-          URL="$(node -e 'const fs=require("fs");const raw=fs.readFileSync("android-build.json","utf8");const a=JSON.parse(raw.slice(raw.lastIndexOf("[")));console.log(a[0].artifacts.buildUrl || a[0].artifacts.applicationArchiveUrl)')"
-          FNAME="$(node -e 'const fs=require("fs");const raw=fs.readFileSync("android-build.json","utf8");const a=JSON.parse(raw.slice(raw.lastIndexOf("[")));console.log(`wanderstep-android-v${a[0].appVersion||"1.0.0"}-b${a[0].appBuildVersion||"1"}.apk`)')"
-          curl --retry 3 -fL "$URL" -o "../release-assets/${FNAME}"
+          cp "$APK_SRC" "../release-assets/${FNAME}"
           ls -lh ../release-assets/
 
+          {
+            echo "built=true"
+            echo "filename=${FNAME}"
+            echo "build_url="
+            echo "app_version=${APP_VER}"
+            echo "build_version=${BUILD_VER}"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Upload Android APK to workflow artifacts
-        if: steps.eas.outputs.built == 'true'
+        if: steps.gradle_build.outputs.built == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: release-android

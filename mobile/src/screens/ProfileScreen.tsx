@@ -42,9 +42,11 @@ interface Props {
   hasAvailableUpdate: boolean;
   checkingUpdate: boolean;
   autoUpdateEnabled: boolean;
+  weatherEffectsEnabled: boolean;
   onSelectSavedPlan: (plan: RoutePlan) => void;
   onRemovePlan: (planId: string) => void;
   onToggleAutoUpdate: (enabled: boolean) => void;
+  onToggleWeatherEffects: (enabled: boolean) => void;
   onCheckUpdate: () => Promise<void>;
   onRequestHealthPermission: () => Promise<void>;
   onReloadBackend: () => Promise<void>;
@@ -77,9 +79,11 @@ export function ProfileScreen({
   hasAvailableUpdate,
   checkingUpdate,
   autoUpdateEnabled,
+  weatherEffectsEnabled,
   onSelectSavedPlan,
   onRemovePlan,
   onToggleAutoUpdate,
+  onToggleWeatherEffects,
   onCheckUpdate,
   onRequestHealthPermission,
   onReloadBackend,
@@ -573,6 +577,24 @@ export function ProfileScreen({
               <Switch
                 value={notifyEnabled}
                 onValueChange={toggleNotify}
+                trackColor={{ false: '#D6D3D1', true: theme.colors.accent }}
+                thumbColor="#fff"
+              />
+            </View>
+
+            <View style={styles.divider} />
+
+            <View style={styles.settingRow}>
+              <View style={[styles.iconBox, { backgroundColor: '#E0F2FE' }]}>
+                <Ionicons name="rainy-outline" size={18} color="#0284C7" />
+              </View>
+              <View style={styles.rowBody}>
+                <Text style={styles.rowTitle}>天气页面特效</Text>
+                <Text style={styles.rowSub}>按小/中/大雨、下雪与雨夹雪展示动态粒子（默认关闭）</Text>
+              </View>
+              <Switch
+                value={weatherEffectsEnabled}
+                onValueChange={onToggleWeatherEffects}
                 trackColor={{ false: '#D6D3D1', true: theme.colors.accent }}
                 thumbColor="#fff"
               />

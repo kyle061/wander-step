@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, AppState, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import * as Location from 'expo-location';
@@ -75,6 +76,7 @@ import { ProfileScreen } from './src/screens/ProfileScreen';
 import { PoiDetailModal } from './src/components/PoiDetailModal';
 import { ActiveRouteBanner } from './src/components/ActiveRouteBanner';
 import { UpdateModal } from './src/components/UpdateModal';
+import { WeatherEffectsOverlay } from './src/components/WeatherEffectsOverlay';
 import { GlassSurface } from './src/components/GlassSurface';
 import { LinearGradient } from 'expo-linear-gradient';
 import { theme } from './src/theme';
@@ -147,6 +149,7 @@ function MainApp() {
   // App auto-update states
   const currentAppVersion = useMemo(() => getCurrentAppVersion(), []);
   const [autoUpdateEnabled, setAutoUpdateEnabledState] = useState<boolean>(true);
+  const [weatherEffectsEnabled, setWeatherEffectsEnabledState] = useState<boolean>(false);
   const [availableRelease, setAvailableRelease] = useState<AppReleaseInfo | null>(null);
   const [updateModalVisible, setUpdateModalVisible] = useState<boolean>(false);
   const [checkingUpdate, setCheckingUpdate] = useState<boolean>(false);
@@ -285,6 +288,19 @@ function MainApp() {
   const handleToggleAutoUpdate = useCallback((enabled: boolean) => {
     setAutoUpdateEnabledState(enabled);
     setAutoUpdateEnabled(enabled).catch(() => {});
+  }, []);
+
+  const handleToggleWeatherEffects = useCallback((enabled: boolean) => {
+    setWeatherEffectsEnabledState(enabled);
+    AsyncStorage.setItem('@wander_step:weather_effects_enabled_v1', enabled ? '1' : '0').catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    AsyncStorage.getItem('@wander_step:weather_effects_enabled_v1')
+      .then((v) => {
+        if (v === '1') setWeatherEffectsEnabledState(true);
+      })
+      .catch(() => {});
   }, []);
 
   // Auto-check GitHub Releases on app launch (and optionally auto-download on first open)
@@ -981,9 +997,11 @@ function MainApp() {
             hasAvailableUpdate={Boolean(availableRelease)}
             checkingUpdate={checkingUpdate}
             autoUpdateEnabled={autoUpdateEnabled}
+            weatherEffectsEnabled={weatherEffectsEnabled}
             onSelectSavedPlan={handleSelectSavedPlan}
             onRemovePlan={handleRemovePlan}
             onToggleAutoUpdate={handleToggleAutoUpdate}
+            onToggleWeatherEffects={handleToggleWeatherEffects}
             onCheckUpdate={handleManualCheckUpdate}
             onRequestHealthPermission={handleCalibrateStride}
             onReloadBackend={async () => {
@@ -1073,6 +1091,10 @@ function MainApp() {
         </GlassSurface>
       </View>
       </SafeAreaView>
+      <WeatherEffectsOverlay
+        enabled={weatherEffectsEnabled}
+        weather={weatherButler?.weather || null}
+      />
     </LinearGradient>
   );
 }

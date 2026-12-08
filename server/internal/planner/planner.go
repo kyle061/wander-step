@@ -197,23 +197,32 @@ func (s *Service) callAiFullPlanner(ctx context.Context, req PlanRequest, meta i
 		pinnedText = strings.Join(pinnedParts, "；")
 	}
 
+	// Sort candidate POIs by combined popularity + rating + iconic landmark score so AI sees top hot spots first
+	sortedCandidates := append([]amap.Poi{}, req.Pois...)
+	sort.SliceStable(sortedCandidates, func(i, j int) bool {
+		return poiHotnessScore(sortedCandidates[i]) > poiHotnessScore(sortedCandidates[j])
+	})
+
 	var candParts []string
-	for i, p := range req.Pois {
-		if i >= 12 {
+	for _, p := range sortedCandidates {
+		if len(candParts) >= 16 {
 			break
+		}
+		if isObscureOrMinorPoi(p) {
+			continue
 		}
 		kind := "景点"
 		if p.Category == "food" {
 			kind = "美食"
 		}
-		candParts = append(candParts, fmt.Sprintf("%s(%s, %s)", p.Name, kind, p.Address))
+		candParts = append(candParts, fmt.Sprintf("%s(%s, %.1f分, %s)", p.Name, kind, p.Rating, p.Address))
 	}
 	candidatesText := "无"
 	if len(candParts) > 0 {
 		candidatesText = strings.Join(candParts, "；")
 	}
 
-	sysPrompt := "你是顶级中国城市旅行与美食路线规划师。\n核心原则：必须严格、完整地执行用户的自定义要求（包括出发时间、想去的地点、想吃的菜系、排除项、同行人群等），你可以自由挑选最合适的真实景点与口碑餐厅，不受候选列表限制。\n只输出合法的 JSON 对象，不要包含任何多余文字。"
+	sysPrompt := "你是顶级中国城市旅行与美食路线规划师。\n核心原则：\n1. 必须严格、完整地执行用户的自定义要求（包括出发时间、想去的地点、想吃的菜系、排除项、同行人群等）。\n2. 优先挑选该城市公认的顶级热门景点与人气地标（5A/4A景区、著名博物馆、人气古镇/历史街区、网红打卡地）以及高分必吃榜/百年老字号口碑餐厅。\n3. 严禁挑选冷门小巷、普通小区公园、无名小店、景区售票处/入口/停车场/游客中心或普通快餐连锁。\n只输出合法的 JSON 对象，不要包含任何多余文字。"
 	if strings.TrimSpace(req.AIConfig.SystemPromptExtra) != "" {
 		sysPrompt += "\n" + strings.TrimSpace(req.AIConfig.SystemPromptExtra)
 	}
@@ -341,6 +350,49 @@ type workingStop struct {
 	tip           string
 }
 
+func isObscureOrMinorPoi(p amap.Poi) bool {
+	n := strings.TrimSpace(p.Name)
+	if n == "" {
+		return true
+	}
+	badTokens := []string{
+		"售票处", "停车场", "卫生间", "公厕", "游客中心", "服务中心",
+		"入口", "出口", "大门", "北门", "南门", "东门", "西门", "门岗",
+		"社区", "小区", "物业", "工业园", "写字楼", "便利店", "药房", "银行",
+	}
+	for _, tok := range badTokens {
+		if strings.Contains(n, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func poiHotnessScore(p amap.Poi) float64 {
+	score := p.Rating * 20.0
+	if p.Popularity != nil && p.Popularity.TotalHeat > 0 {
+		score += math.Log10(float64(p.Popularity.TotalHeat)+10.0) * 28.0
+	}
+	if p.ImageURL != "" {
+		score += 8.0
+	}
+	hotTokens := []string{
+		"景区", "风景区", "5A", "4A", "博物馆", "美术馆", "古镇", "老街", "步行街",
+		"遗址", "故居", "书院", "湿地", "植物园", "必吃榜", "老字号", "黑珍珠", "米其林",
+	}
+	text := p.Name + " " + p.Badge + " " + strings.Join(p.Tags, " ")
+	for _, tok := range hotTokens {
+		if strings.Contains(text, tok) {
+			score += 18.0
+			break
+		}
+	}
+	if isObscureOrMinorPoi(p) {
+		score -= 80.0
+	}
+	return score
+}
+
 func selectAndOrderLocal(originLat, originLng float64, pois []amap.Poi, intensity string, selectedIDs []string, meta intensityMeta) []workingStop {
 	selSet := make(map[string]bool, len(selectedIDs))
 	for _, id := range selectedIDs {
@@ -350,14 +402,16 @@ func selectAndOrderLocal(originLat, originLng float64, pois []amap.Poi, intensit
 	for _, p := range pois {
 		if selSet[p.ID] {
 			pinned = append(pinned, p)
+		} else if isObscureOrMinorPoi(p) {
+			continue
 		} else if p.Category == "food" {
 			foods = append(foods, p)
 		} else {
 			spots = append(spots, p)
 		}
 	}
-	sort.SliceStable(foods, func(i, j int) bool { return foods[i].Rating > foods[j].Rating })
-	sort.SliceStable(spots, func(i, j int) bool { return spots[i].Rating > spots[j].Rating })
+	sort.SliceStable(foods, func(i, j int) bool { return poiHotnessScore(foods[i]) > poiHotnessScore(foods[j]) })
+	sort.SliceStable(spots, func(i, j int) bool { return poiHotnessScore(spots[i]) > poiHotnessScore(spots[j]) })
 
 	chosen := append([]amap.Poi{}, pinned...)
 	target := meta.MaxStops

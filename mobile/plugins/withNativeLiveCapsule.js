@@ -56,17 +56,21 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
     private const val CHANNEL_ID = "wanderstep-live-updates-v2"
     private const val CHANNEL_NAME = "行程实况灵动岛"
     private const val NOTIFICATION_ID = 9001
-    private const val ANIM_INTERVAL_MS = 800L
+    private const val ANIM_INTERVAL_MS = 350L
+    private const val TOTAL_ANIM_FRAMES = 16
+    private const val CHIP_WINDOW_CHARS = 6
   }
 
   private val mainHandler = Handler(Looper.getMainLooper())
   private var promptedPromotionSettings = false
   private var isAnimating = false
   private var currentWalkFrame = 0
+  private var tickCounter = 0
+  private var marqueeOffset = 0
 
   private var lastTitle = "步履寻味"
   private var lastBody = ""
-  private var lastChip = "行程中"
+  private var lastFullChip = "行程中"
   private var lastSubText = ""
   private var lastMood = "sunny_mild"
   private var lastCompleted = 0
@@ -76,7 +80,11 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
   private val animRunnable = object : Runnable {
     override fun run() {
       if (!isAnimating) return
-      currentWalkFrame = (currentWalkFrame + 1) % 4
+      tickCounter += 1
+      currentWalkFrame = (currentWalkFrame + 1) % TOTAL_ANIM_FRAMES
+      if (tickCounter % 3 == 0) {
+        marqueeOffset += 1
+      }
       try {
         postLiveNotification(isFrameTick = true)
       } catch (t: Throwable) {
@@ -84,6 +92,19 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
       }
       mainHandler.postDelayed(this, ANIM_INTERVAL_MS)
     }
+  }
+
+  private fun currentMarqueeChip(): String {
+    val clean = lastFullChip.trim().ifEmpty { "行程中" }
+    if (clean.length <= CHIP_WINDOW_CHARS) return clean
+    val padded = clean + "  "
+    val len = padded.length
+    val start = marqueeOffset % len
+    val sb = StringBuilder(CHIP_WINDOW_CHARS)
+    for (i in 0 until CHIP_WINDOW_CHARS) {
+      sb.append(padded[(start + i) % len])
+    }
+    return sb.toString()
   }
 
   override fun getName(): String = "WanderStepLiveCapsule"
@@ -147,20 +168,21 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
    * Crisp white silhouette of Line Puppy ("线条小狗 小白") for the COLLAPSED
    * Dynamic Island / Fluid Cloud capsule (setSmallIcon), waving its arms each frame!
    */
+  private fun dpPx(dp: Float): Int {
+    val d = reactContext.resources.displayMetrics.density.coerceIn(1.5f, 4.5f)
+    return (dp * d + 0.5f).toInt()
+  }
+
   private fun buildSmallLinePuppyIcon(weatherMood: String, walkFrame: Int): Icon {
-    val size = 72
+    val size = dpPx(24f).coerceIn(64, 128)
     val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     val c = Canvas(bmp)
     val p = Paint(Paint.ANTI_ALIAS_FLAG)
     val s = size / 24f
 
-    val tiltDeg = when (walkFrame % 4) {
-      0 -> -7f
-      1 -> 0f
-      2 -> 7f
-      else -> 0f
-    }
-    val bobY = if (walkFrame % 2 == 0) -0.6f * s else 0.6f * s
+    val phase = (walkFrame % TOTAL_ANIM_FRAMES) * (2.0 * Math.PI / TOTAL_ANIM_FRAMES)
+    val tiltDeg = (sin(phase) * 8.5).toFloat()
+    val bobY = (-kotlin.math.abs(sin(phase)) * 1.1 * s).toFloat()
 
     c.save()
     c.rotate(tiltDeg, 12f * s, 14f * s)
@@ -190,7 +212,7 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
     c.drawRoundRect(RectF(5.8f * s, topY + 1.2f * s, 18.2f * s, topY + 14.2f * s), 5.2f * s, 5.2f * s, p)
 
     // Raised stubby waving arms
-    val armL = if (walkFrame % 2 == 0) -1.2f * s else 1.0f * s
+    val armL = (sin(phase) * 1.5 * s).toFloat()
     val armR = -armL
     c.drawOval(RectF(3.2f * s, topY + 5.8f * s + armL, 7.6f * s, topY + 9.6f * s + armL), p)
     c.drawOval(RectF(16.4f * s, topY + 5.8f * s + armR, 20.8f * s, topY + 9.6f * s + armR), p)
@@ -235,25 +257,15 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
       strokeJoin = Paint.Join.ROUND
     }
 
-    // Lively 4-frame dance/walk kinematics (clearly visible movement every 800ms!)
-    val tiltDeg = when (walkFrame % 4) {
-      0 -> -8.5f
-      1 -> 1.5f
-      2 -> 8.5f
-      else -> -1.5f
-    }
-    val bobY = when (walkFrame % 4) {
-      0 -> -2.8f * s
-      1 -> 2.2f * s
-      2 -> -2.8f * s
-      else -> 2.2f * s
-    }
-    val armSwing = when (walkFrame % 4) {
-      0 -> -5.5f * s
-      1 -> 1.5f * s
-      2 -> 5.5f * s
-      else -> -1.5f * s
-    }
+    // Smooth 16-frame sinusoidal dance/walk kinematics
+    val phase = (walkFrame % TOTAL_ANIM_FRAMES) * (2.0 * Math.PI / TOTAL_ANIM_FRAMES)
+    val sinP = sin(phase).toFloat()
+    val cosP = cos(phase).toFloat()
+    val tiltDeg = sinP * 9.5f
+    val bobY = (-kotlin.math.abs(sinP) * 4.5f + 1.5f) * s
+    val armSwingDeg = sinP * 20f
+    val earTilt = (sin(phase + 0.6) * 7.5).toFloat()
+    val progressFrac = (walkFrame % TOTAL_ANIM_FRAMES).toFloat() / TOTAL_ANIM_FRAMES.toFloat()
 
     // 1. Bright clean pastel backdrop matching weather (lets black-outlined white Xiaobai pop!)
     val bgColor = when (weatherMood) {
@@ -285,7 +297,7 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
           strokeWidth = 3.2f * s
           strokeCap = Paint.Cap.ROUND
         }
-        val shift = (walkFrame % 4) * 5.2f * s
+        val shift = progressFrac * 74f * s
         val drops = arrayOf(
           floatArrayOf(16f, 16f), floatArrayOf(82f, 18f),
           floatArrayOf(14f, 46f), floatArrayOf(84f, 44f),
@@ -307,7 +319,7 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
           strokeWidth = 2.8f * s
           strokeCap = Paint.Cap.ROUND
         }
-        val aOff = (walkFrame % 4) * 0.25
+        val aOff = progressFrac * (Math.PI / 2.0)
         for (k in 0 until 8) {
           val a = k * (Math.PI / 4.0) + aOff
           c.drawLine(
@@ -321,7 +333,7 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
       }
       "cold" -> {
         fillP.color = Color.parseColor("#60A5FA")
-        val shift = (walkFrame % 4) * 4.0f * s
+        val shift = progressFrac * 24f * s
         c.drawCircle(18f * s, 22f * s + shift, 3.0f * s, fillP)
         c.drawCircle(81f * s, 20f * s + shift, 3.4f * s, fillP)
         c.drawCircle(16f * s, 56f * s + shift, 2.6f * s, fillP)
@@ -329,7 +341,7 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
       }
       else -> {
         // Signature Xiaobai floating yellow double music note + green note + pink sakura petals!
-        val noteYShift = if (walkFrame % 2 == 0) -3.5f * s else 2.5f * s
+        val noteYShift = cosP * 4.2f * s
         // Green eighth note on top-right
         val greenP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
           color = Color.parseColor("#22C55E")
@@ -373,7 +385,6 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
     val bodyRect = RectF(cx - 21f * s, baseCy - 18f * s, cx + 21f * s, baseCy + 24f * s)
 
     // Left & Right Upright Rounded Puppy Ears (behind head fill, then outlined!)
-    val earTilt = if (walkFrame % 2 == 0) 4f else -4f
     // Left Ear
     c.save()
     c.rotate(-26f + earTilt, cx - 16f * s, baseCy - 16f * s)
@@ -394,7 +405,7 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
 
     // Left & Right Stubby Raised Waving Arms
     c.save()
-    c.rotate(-32f + armSwing * 1.4f, cx - 20f * s, baseCy + 2f * s)
+    c.rotate(-32f + armSwingDeg, cx - 20f * s, baseCy + 2f * s)
     val leftArm = RectF(cx - 31f * s, baseCy - 6f * s, cx - 14f * s, baseCy + 8f * s)
     fillP.color = Color.WHITE
     c.drawRoundRect(leftArm, 7f * s, 7f * s, fillP)
@@ -402,7 +413,7 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
     c.restore()
 
     c.save()
-    c.rotate(32f - armSwing * 1.4f, cx + 20f * s, baseCy + 2f * s)
+    c.rotate(32f - armSwingDeg, cx + 20f * s, baseCy + 2f * s)
     val rightArm = RectF(cx + 14f * s, baseCy - 6f * s, cx + 31f * s, baseCy + 8f * s)
     fillP.color = Color.WHITE
     c.drawRoundRect(rightArm, 7f * s, 7f * s, fillP)
@@ -410,7 +421,7 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
     c.restore()
 
     // Stubby little rounded feet bouncing at bottom
-    val footL = if (walkFrame % 2 == 0) -2.2f * s else 1.5f * s
+    val footL = sinP * 3.0f * s
     val footR = -footL
     fillP.color = Color.WHITE
     c.drawOval(RectF(cx - 19f * s, baseCy + 17f * s + footL, cx - 7f * s, baseCy + 27f * s + footL), fillP)
@@ -552,7 +563,8 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
       }
 
       try {
-        val trackerIcon = Icon.createWithBitmap(buildLinePuppyXiaobaiBitmap(108, weatherMood, walkFrame))
+        val trackerSize = dpPx(36f).coerceIn(96, 192)
+        val trackerIcon = Icon.createWithBitmap(buildLinePuppyXiaobaiBitmap(trackerSize, weatherMood, walkFrame))
         styleClass.getMethod("setProgressTrackerIcon", Icon::class.java)
           .invoke(styleObj, trackerIcon)
       } catch (t: Throwable) {
@@ -634,7 +646,8 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
       Notification.Builder(reactContext)
     }
 
-    val largeAvatarBmp = buildLinePuppyXiaobaiBitmap(192, lastMood, currentWalkFrame)
+    val largeSize = dpPx(64f).coerceIn(160, 320)
+    val largeAvatarBmp = buildLinePuppyXiaobaiBitmap(largeSize, lastMood, currentWalkFrame)
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
       builder.setSmallIcon(buildSmallLinePuppyIcon(lastMood, currentWalkFrame))
@@ -650,6 +663,8 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
       .setOnlyAlertOnce(true)
       .setAutoCancel(false)
       .setColorized(false)
+      .setWhen(System.currentTimeMillis())
+      .setShowWhen(false)
       .setCategory(Notification.CATEGORY_NAVIGATION)
       .setVisibility(Notification.VISIBILITY_PUBLIC)
 
@@ -673,7 +688,8 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
         if (!isFrameTick) Log.w(TAG, "setRequestPromotedOngoing failed: \${t.message}")
       }
 
-      invokeSetShortCriticalText(builder, lastChip)
+      val rollingChip = currentMarqueeChip()
+      invokeSetShortCriticalText(builder, rollingChip)
 
       val progressStyle = buildProgressStyle(lastProgressInt, lastCompleted, lastTotal, lastMood, currentWalkFrame)
       if (progressStyle != null) {
@@ -698,7 +714,7 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
       }
       Log.i(
         TAG,
-        "Posted LinePuppy Xiaobai Live Update: mood=\$lastMood, chip=\$lastChip, canPostPromoted=\$canPromoted, hasPromotable=\$hasPromotable"
+        "Posted LinePuppy Xiaobai Live Update: mood=\$lastMood, fullChip=\$lastFullChip, window=\${currentMarqueeChip()}, canPostPromoted=\$canPromoted, hasPromotable=\$hasPromotable"
       )
       if (Build.VERSION.SDK_INT >= 36 && !canPromoted && !promptedPromotionSettings) {
         promptedPromotionSettings = true
@@ -726,7 +742,11 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
       lastTitle = if (payload.hasKey("title")) payload.getString("title") ?: "步履寻味" else "步履寻味"
       lastBody = if (payload.hasKey("body")) payload.getString("body") ?: "" else ""
       val rawChip = if (payload.hasKey("chipText")) payload.getString("chipText") ?: "行程中" else "行程中"
-      lastChip = rawChip.trim().take(10).ifEmpty { "行程中" }
+      val nextFullChip = rawChip.trim().ifEmpty { "行程中" }
+      if (nextFullChip != lastFullChip) {
+        lastFullChip = nextFullChip
+        marqueeOffset = 0
+      }
       lastSubText = if (payload.hasKey("subText")) payload.getString("subText") ?: "" else ""
       lastMood = if (payload.hasKey("weatherMood")) payload.getString("weatherMood") ?: "sunny_mild" else "sunny_mild"
       if (payload.hasKey("walkFrame")) {

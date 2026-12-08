@@ -235,10 +235,9 @@ export async function startOrUpdateLiveRouteDisplay(params: {
       const weatherState = resolveWeatherMood(effectiveButler);
       walkFrameCounter = (walkFrameCounter + 1) % 4;
 
-      // Collapsed capsule prioritizes THIS STOP'S DESTINATION NAME (most important info!)
-      const destCompact = shortStopName.slice(0, distStr ? 5 : 8);
+      // Pass FULL destination + distance so native capsule smoothly marquee-scrolls if longer than 6 chars!
       const chipText = nextStop
-        ? `${destCompact}${distStr ? `·${distStr}` : ''}`.slice(0, 10)
+        ? `${shortStopName}${distStr ? `·${distStr}` : ''}`.trim()
         : `已完成`;
 
       let subProgress = 0;

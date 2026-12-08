@@ -233,7 +233,7 @@ export function ExploreScreen({
         onScroll={(e) => {
           const { layoutMeasurement, contentOffset, contentSize } = e.nativeEvent;
           const distFromBottom = contentSize.height - (layoutMeasurement.height + contentOffset.y);
-          if (distFromBottom < 260 && hasMorePois && !loadingMorePois && !loadingPois) {
+          if (distFromBottom < 520 && hasMorePois && !loadingMorePois && !loadingPois) {
             onLoadMore();
           }
         }}
@@ -553,22 +553,14 @@ export function ExploreScreen({
               );
             })}
 
-            {/* Infinite Scroll Footer */}
-            <View style={styles.loadMoreFooter}>
-              {loadingMorePois ? (
-                <View style={styles.loadMoreRow}>
-                  <ActivityIndicator size="small" color={theme.colors.accent} />
-                  <Text style={styles.loadMoreText}>正在加载更多...</Text>
-                </View>
-              ) : hasMorePois ? (
-                <Pressable style={styles.loadMoreBtn} onPress={onLoadMore}>
-                  <Ionicons name="chevron-down-circle-outline" size={15} color={theme.colors.accent} />
-                  <Text style={styles.loadMoreBtnText}>加载更多（已展示 {pois.length} 条）</Text>
-                </Pressable>
-              ) : (
-                <Text style={styles.loadMoreEnd}>已展示全部 {pois.length} 条精准结果</Text>
-              )}
-            </View>
+            {/* Silent Infinite Scroll Footer (no text prompts) */}
+            {loadingMorePois ? (
+              <View style={styles.loadMoreFooter}>
+                <ActivityIndicator size="small" color={theme.colors.accent} />
+              </View>
+            ) : (
+              <View style={{ height: 18 }} />
+            )}
           </View>
         )}
       </ScrollView>

@@ -56,7 +56,7 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
     private const val CHANNEL_ID = "wanderstep-live-updates-v2"
     private const val CHANNEL_NAME = "行程实况灵动岛"
     private const val NOTIFICATION_ID = 9001
-    private const val ANIM_INTERVAL_MS = 350L
+    private const val MARQUEE_INTERVAL_MS = 2200L
     private const val TOTAL_ANIM_FRAMES = 16
     private const val CHIP_WINDOW_CHARS = 6
   }
@@ -65,8 +65,8 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
   private var promptedPromotionSettings = false
   private var isAnimating = false
   private var currentWalkFrame = 0
-  private var tickCounter = 0
   private var marqueeOffset = 0
+  private var stableWhenMs = 0L
 
   private var lastTitle = "步履寻味"
   private var lastBody = ""
@@ -80,17 +80,20 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
   private val animRunnable = object : Runnable {
     override fun run() {
       if (!isAnimating) return
-      tickCounter += 1
-      currentWalkFrame = (currentWalkFrame + 1) % TOTAL_ANIM_FRAMES
-      if (tickCounter % 3 == 0) {
-        marqueeOffset += 1
+      // Only tick when destination text is longer than collapsed capsule window;
+      // avoids rapid notify() calls that cause ColorOS Fluid Cloud to flicker!
+      if (lastFullChip.trim().length <= CHIP_WINDOW_CHARS) {
+        isAnimating = false
+        return
       }
+      currentWalkFrame = (currentWalkFrame + 1) % TOTAL_ANIM_FRAMES
+      marqueeOffset += 1
       try {
         postLiveNotification(isFrameTick = true)
       } catch (t: Throwable) {
-        Log.w(TAG, "anim tick failed: \${t.message}")
+        Log.w(TAG, "marquee tick failed: \${t.message}")
       }
-      mainHandler.postDelayed(this, ANIM_INTERVAL_MS)
+      mainHandler.postDelayed(this, MARQUEE_INTERVAL_MS)
     }
   }
 
@@ -551,10 +554,8 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
       val segmentClass = Class.forName("android.app.Notification" + '$' + "ProgressStyle" + '$' + "Segment")
       val styleObj = styleClass.getDeclaredConstructor().newInstance()
 
-      // Wiggle progress by +0/+1 on alternate frames so ColorOS Fluid Cloud always redraws the tracker icon!
-      val animatedProgress = (progressInt + (walkFrame % 2)).coerceIn(0, 1000)
       styleClass.getMethod("setProgress", Int::class.javaPrimitiveType)
-        .invoke(styleObj, animatedProgress)
+        .invoke(styleObj, progressInt.coerceIn(0, 1000))
 
       try {
         styleClass.getMethod("setStyledByProgress", Boolean::class.javaPrimitiveType)
@@ -655,6 +656,10 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
       builder.setSmallIcon(reactContext.applicationInfo.icon)
     }
 
+    if (stableWhenMs == 0L) {
+      stableWhenMs = System.currentTimeMillis()
+    }
+
     builder
       .setLargeIcon(largeAvatarBmp)
       .setContentTitle(lastTitle)
@@ -663,7 +668,7 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
       .setOnlyAlertOnce(true)
       .setAutoCancel(false)
       .setColorized(false)
-      .setWhen(System.currentTimeMillis())
+      .setWhen(stableWhenMs)
       .setShowWhen(false)
       .setCategory(Notification.CATEGORY_NAVIGATION)
       .setVisibility(Notification.VISIBILITY_PUBLIC)
@@ -763,10 +768,16 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
 
       val ok = postLiveNotification(isFrameTick = false)
 
-      if (!isAnimating) {
-        isAnimating = true
+      // Only run gentle marquee timer if destination text overflows the collapsed capsule
+      if (lastFullChip.length > CHIP_WINDOW_CHARS) {
+        if (!isAnimating) {
+          isAnimating = true
+          mainHandler.removeCallbacks(animRunnable)
+          mainHandler.postDelayed(animRunnable, MARQUEE_INTERVAL_MS)
+        }
+      } else {
+        isAnimating = false
         mainHandler.removeCallbacks(animRunnable)
-        mainHandler.postDelayed(animRunnable, ANIM_INTERVAL_MS)
       }
 
       promise.resolve(ok)
@@ -779,6 +790,7 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
   @ReactMethod
   fun stopCapsule(promise: Promise) {
     isAnimating = false
+    stableWhenMs = 0L
     mainHandler.removeCallbacks(animRunnable)
     try {
       getNotificationManager().cancel(NOTIFICATION_ID)

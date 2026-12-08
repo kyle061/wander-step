@@ -411,22 +411,8 @@ jobs:
           TAG="v${APP_VERSION}-r${RUN_NUM}-${SHORT}"
           TITLE="步履寻味 v${APP_VERSION} (Build #${RUN_NUM})"
 
-          NOTES="## 步履寻味 (WanderStep) 自动打包发布\n\n"
-          NOTES+="- **Commit**: \`${SHORT}\`\n"
-          NOTES+="- **默认云端服务**: \`http://177.0.143.62:3001\`\n\n"
-          NOTES+="### 安装包清单\n"
-          if [ "$ANDROID_BUILT" = "true" ]; then
-            NOTES+="- **Android (APK)**: \`${ANDROID_FILE}\`（已在下方 Assets 提供直链下载）\n"
-          else
-            NOTES+="- **Android (APK)**: 本次未构建\n"
-          fi
-          if [ "$IOS_BUILT" = "true" ]; then
-            NOTES+="- **iOS (IPA)**: \`${IOS_FILE}\`（已在下方 Assets 提供直链下载）\n"
-          else
-            NOTES+="- **iOS (IPA)**: 本次未生成（如未配置 Apple Developer 签名证书，请先在本地运行 \`npx eas-cli credentials -p ios\` 绑定一次）\n"
-          fi
-
-          printf '%b' "$NOTES" > release-notes.md
+          COMMIT_NOTES="$(git log -1 --pretty=%B | sed -E 's/\[release\]|\[build-apk\]//g' | sed '/^[[:space:]]*$/d')"
+          printf '%s\n' "${COMMIT_NOTES:-本次常规修复与优化}" > release-notes.md
           gh release create "$TAG" release-files/* \
             --title "$TITLE" \
             --notes-file release-notes.md \

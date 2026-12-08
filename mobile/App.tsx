@@ -66,7 +66,7 @@ import {
   subscribeActiveRouteEvents,
   updateActiveRouteSessionStops,
 } from './src/services/activeRouteService';
-import { initNotifications } from './src/services/liveActivityService';
+import { initNotifications, setLiveWeatherButler } from './src/services/liveActivityService';
 import { useLocation } from './src/hooks/useLocation';
 import { usePedometer } from './src/hooks/usePedometer';
 import { ExploreScreen } from './src/screens/ExploreScreen';
@@ -188,6 +188,15 @@ function MainApp() {
       .then((res) => {
         if (!cancelled && res.butler) {
           setWeatherButler(res.butler);
+          setLiveWeatherButler(res.butler);
+          if (activeSession?.isActive) {
+            refreshBackgroundLiveDisplay(
+              stepsRef.current,
+              hasValidCoordinates(locationRef.current)
+                ? { lat: locationRef.current.lat, lng: locationRef.current.lng }
+                : undefined
+            ).catch(() => {});
+          }
         }
       })
       .catch(() => {

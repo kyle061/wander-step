@@ -1,6 +1,40 @@
 import { NativeModules, Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
-import { ActiveRouteSession, LiveDisplayMode, PlanStop } from '../types';
+import { ActiveRouteSession, LiveDisplayMode, PlanStop, TravelButlerReport } from '../types';
+
+export type WeatherCartoonMood = 'rain' | 'hot_sun' | 'cold' | 'sunny_mild';
+
+let latestWeatherButler: TravelButlerReport | null = null;
+let walkFrameCounter = 0;
+
+export function setLiveWeatherButler(butler: TravelButlerReport | null) {
+  latestWeatherButler = butler;
+}
+
+export function resolveWeatherMood(butler: TravelButlerReport | null): {
+  mood: WeatherCartoonMood;
+  emoji: string;
+  tempLabel: string;
+  moodTag: string;
+} {
+  if (!butler?.weather) {
+    return { mood: 'sunny_mild', emoji: '🌤️', tempLabel: '', moodTag: '舒适漫步' };
+  }
+  const w = butler.weather;
+  const tempVal = Math.round(w.tempMax);
+  const tempLabel = `${tempVal}°`;
+
+  if (butler.needsUmbrella || w.rainProb >= 40 || w.rainMm >= 1 || w.weatherCode >= 51) {
+    return { mood: 'rain', emoji: '🌧️', tempLabel, moodTag: '撑伞漫步' };
+  }
+  if (w.tempMax >= 28 || w.uvIndexMax >= 6 || (butler.needsSunscreen && w.tempMax >= 24)) {
+    return { mood: 'hot_sun', emoji: '☀️', tempLabel, moodTag: '烈日防晒' };
+  }
+  if (w.tempMax <= 10 || w.tempMin <= 4) {
+    return { mood: 'cold', emoji: '❄️', tempLabel, moodTag: '天冷保暖' };
+  }
+  return { mood: 'sunny_mild', emoji: '🌤️', tempLabel, moodTag: '舒适漫步' };
+}
 
 const CHANNEL_LIVE_ISLAND = 'wanderstep-live-island';
 const CHANNEL_AUTO_CHECKIN = 'wanderstep-auto-checkin';
@@ -190,16 +224,19 @@ export async function startOrUpdateLiveRouteDisplay(params: {
     }
   }
 
-  // 2. Native Android Top Capsule / Live Updates / ColorOS Fluid Cloud (with animated 科技小人 ProgressStyle!)
+  // 2. Native Android 16/17 Live Updates / ColorOS Fluid Cloud (weather-adaptive cute cartoon ProgressStyle!)
   const androidCapsule = getNativeAndroidCapsuleBridge();
   if (androidCapsule && androidCapsule.startOrUpdateCapsule) {
     try {
-      const shortLine = nextStop?.transitDetail?.lines?.[0] || '';
-      const chipText = nextStop
-        ? `${shortLine ? `${shortLine} ` : ''}${distStr || nextStop.name}`.trim().slice(0, 18)
-        : `完成 ${completedCount}/${totalCount}`;
+      const effectiveButler = latestWeatherButler || session.plan.weatherButler || null;
+      const weatherState = resolveWeatherMood(effectiveButler);
+      walkFrameCounter = (walkFrameCounter + 1) % 4;
 
-      // Compute smooth sub-segment progress ratio (0..1) so 科技小人 moves along the native capsule bar
+      const chipCore = nextStop
+        ? distStr || (distToNextSteps !== null ? `${distToNextSteps}步` : nextStop.name.slice(0, 4))
+        : `${completedCount}/${totalCount}`;
+      const chipText = `${weatherState.emoji}${weatherState.tempLabel ? `${weatherState.tempLabel}` : ''}${chipCore}`.slice(0, 10);
+
       let subProgress = 0;
       if (nextStop && distanceToNextMeters !== null && distanceToNextMeters !== undefined) {
         const legTotal = Math.max(300, nextStop.transitDistanceMeters || nextStop.walkFromPrevMeters || 1200);
@@ -210,18 +247,22 @@ export async function startOrUpdateLiveRouteDisplay(params: {
       const progressRatio =
         totalCount > 0 ? Math.min(1, (completedCount + (nextStop ? subProgress : 0)) / totalCount) : 0;
 
+      const subText = `${weatherState.emoji} ${weatherState.moodTag}${weatherState.tempLabel ? ` ${weatherState.tempLabel}C` : ''} · ${completedCount}/${totalCount}站`;
+
       await androidCapsule.startOrUpdateCapsule({
         title,
         body,
         chipText,
-        subText: `已打卡 ${completedCount}/${totalCount}`,
+        subText,
+        weatherMood: weatherState.mood,
+        walkFrame: walkFrameCounter,
         completedCount,
         totalCount,
         progressRatio,
       });
       return 'dynamic_island';
     } catch {
-      // Do NOT dump a plain notification into the notification bar; fall back cleanly to in-app floating banner
+      // Fall back cleanly to in-app floating banner
     }
   }
 

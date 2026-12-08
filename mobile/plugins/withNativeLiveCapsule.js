@@ -18,11 +18,12 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import com.facebook.react.bridge.Promise
@@ -36,15 +37,12 @@ import kotlin.math.sin
 
 /**
  * True Native Android 16 / 17 (API 36 / 37) Live Updates & ColorOS Fluid Cloud Capsule:
- * - ZERO WindowManager floating overlay!
- * - Uses official Android 16/17 Promoted Ongoing Notification API:
- *   POST_PROMOTED_NOTIFICATIONS + setRequestPromotedOngoing(true) +
- *   setShortCriticalText(...) + Notification.ProgressStyle + setProgressTrackerIcon + setLargeIcon.
- * - Features 4 weather- & temperature-adaptive cute cartoon forms:
- *   1) "rain": cute chibi traveler holding an umbrella in a yellow raincoat with falling raindrops
- *   2) "hot_sun": cute chibi traveler wearing a straw sunhat & sunglasses under radiating sunbeams
- *   3) "cold": cute chibi traveler in a knitted beanie & fluttering red scarf with snowflakes
- *   4) "sunny_mild": cheerful cute chibi traveler with explorer cap walking happily
+ * - Collapsed capsule: crisp cute Xiaobai-style pet silhouette (setSmallIcon) + destination name (setShortCriticalText).
+ * - Expanded card: ultra-clean minimal text + animated Xiaobai-style cute pet adapting to weather & temperature:
+ *   1) "rain": Xiaobai in yellow raincoat holding an umbrella with falling raindrops
+ *   2) "hot_sun": Xiaobai wearing cool sunglasses & straw sunhat under radiating sunbeams
+ *   3) "cold": Xiaobai wearing cozy beanie & fluttering red scarf with snowflakes
+ *   4) "sunny_mild": cheerful bouncy Xiaobai walking happily with wagging tail & floppy ears
  */
 class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationContext) :
   ReactContextBaseJavaModule(reactContext) {
@@ -54,9 +52,36 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
     private const val CHANNEL_ID = "wanderstep-live-updates-v2"
     private const val CHANNEL_NAME = "行程实况灵动岛"
     private const val NOTIFICATION_ID = 9001
+    private const val ANIM_INTERVAL_MS = 1800L
   }
 
+  private val mainHandler = Handler(Looper.getMainLooper())
   private var promptedPromotionSettings = false
+  private var isAnimating = false
+  private var currentWalkFrame = 0
+
+  // Cached latest state for smooth frame-by-frame pet animation
+  private var lastTitle = "步履寻味"
+  private var lastBody = ""
+  private var lastChip = "行程中"
+  private var lastSubText = ""
+  private var lastMood = "sunny_mild"
+  private var lastCompleted = 0
+  private var lastTotal = 1
+  private var lastProgressInt = 0
+
+  private val animRunnable = object : Runnable {
+    override fun run() {
+      if (!isAnimating) return
+      currentWalkFrame = (currentWalkFrame + 1) % 4
+      try {
+        postLiveNotification(isFrameTick = true)
+      } catch (t: Throwable) {
+        Log.w(TAG, "anim tick failed: \${t.message}")
+      }
+      mainHandler.postDelayed(this, ANIM_INTERVAL_MS)
+    }
+  }
 
   override fun getName(): String = "WanderStepLiveCapsule"
 
@@ -73,7 +98,7 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
           CHANNEL_NAME,
           NotificationManager.IMPORTANCE_DEFAULT
         ).apply {
-          description = "用于在一加流体云 / Android 实况灵动岛展示实时行程进度与天气卡通形象"
+          description = "用于在一加流体云 / Android 实况灵动岛展示实时目的地与可爱天气宠物"
           setSound(null, null)
           enableVibration(false)
           enableLights(false)
@@ -112,25 +137,62 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
       reactContext.startActivity(intent)
     } catch (t: Throwable) {
       Log.w(TAG, "openPromotionSettings failed: \${t.message}")
-      try {
-        val fallback = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-          putExtra(Settings.EXTRA_APP_PACKAGE, reactContext.packageName)
-          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        reactContext.startActivity(fallback)
-      } catch (_: Throwable) {
-      }
     }
   }
 
   /**
-   * Renders our adorable weather- & temperature-adaptive cartoon traveler bitmap
-   * for both the native ProgressStyle tracker icon and the expanded Fluid Cloud LargeIcon.
-   *
-   * weatherMood: "rain" | "hot_sun" | "cold" | "sunny_mild"
-   * walkFrame: 0..3 (animates walking legs, raindrops, sunbeams, and scarf)
+   * Monochrome white alpha-masked silhouette of cute Xiaobai pet for the COLLAPSED
+   * status-bar Dynamic Island / Fluid Cloud capsule (setSmallIcon).
    */
-  private fun buildCuteWeatherTravelerBitmap(
+  private fun buildSmallXiaobaiIcon(weatherMood: String, walkFrame: Int): Icon {
+    val size = 72
+    val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val c = Canvas(bmp)
+    val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    val s = size / 24f
+    val bob = if (walkFrame % 2 == 0) -0.5f * s else 0.5f * s
+
+    p.color = Color.WHITE
+    p.style = Paint.Style.FILL
+
+    if (weatherMood == "rain") {
+      // Cute umbrella dome above Xiaobai in collapsed capsule!
+      c.drawArc(RectF(4f * s, 1.5f * s + bob, 20f * s, 11.5f * s + bob), 180f, 180f, true, p)
+      p.strokeWidth = 1.4f * s
+      c.drawLine(12f * s, 6.5f * s + bob, 12f * s, 12.5f * s + bob, p)
+    } else if (weatherMood == "hot_sun") {
+      // Tiny sun sparkle in top-right
+      c.drawCircle(19.5f * s, 4.5f * s, 2.2f * s, p)
+    }
+
+    val cy = (if (weatherMood == "rain") 15.2f else 12.2f) * s + bob
+    // Floppy ears
+    c.drawOval(RectF(3.2f * s, cy - 3.5f * s, 7.6f * s, cy + 3.2f * s), p)
+    c.drawOval(RectF(16.4f * s, cy - 3.5f * s, 20.8f * s, cy + 3.2f * s), p)
+    // Squishy round Xiaobai head + body
+    c.drawOval(RectF(5.5f * s, cy - 5.2f * s, 18.5f * s, cy + 4.8f * s), p)
+    c.drawRoundRect(RectF(7.2f * s, cy + 2.5f * s, 16.8f * s, cy + 7.8f * s), 3f * s, 3f * s, p)
+
+    // Cut out cute eyes using CLEAR so the face is super recognizable in the status bar!
+    val clearPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR)
+    }
+    if (weatherMood == "hot_sun") {
+      c.drawRoundRect(RectF(7.4f * s, cy - 1.6f * s, 11.4f * s, cy + 1.0f * s), 0.8f * s, 0.8f * s, clearPaint)
+      c.drawRoundRect(RectF(12.6f * s, cy - 1.6f * s, 16.6f * s, cy + 1.0f * s), 0.8f * s, 0.8f * s, clearPaint)
+    } else {
+      c.drawCircle(9.6f * s, cy - 0.3f * s, 1.25f * s, clearPaint)
+      c.drawCircle(14.4f * s, cy - 0.3f * s, 1.25f * s, clearPaint)
+    }
+
+    return Icon.createWithBitmap(bmp)
+  }
+
+  /**
+   * Full-color adorable Xiaobai-style bouncy pet companion (codex-pets.net/pets/xiaobai vibe)
+   * with 4 dynamic weather & temperature outfits + 4-frame walking animation.
+   */
+  private fun buildCuteXiaobaiBitmap(
     sizePx: Int,
     weatherMood: String,
     walkFrame: Int
@@ -145,246 +207,219 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
       2 -> 3.2f * s
       else -> -0.8f * s
     }
-    val bobY = if (walkFrame % 2 == 0) -0.9f * s else 0.7f * s
+    val bobY = if (walkFrame % 2 == 0) -1.4f * s else 1.0f * s
+    val earBounce = if (walkFrame % 2 == 0) -1.2f * s else 1.0f * s
 
-    // 1. Weather-matched circular backdrop + accent ring
+    // 1. Cozy soft pastel backdrop circle matching weather
     val bgColor = when (weatherMood) {
-      "rain" -> Color.parseColor("#0C4A6E")       // cozy rainy sky blue
-      "hot_sun" -> Color.parseColor("#7C2D12")    // warm sunny amber-brown
-      "cold" -> Color.parseColor("#1E293B")       // crisp winter slate
-      else -> Color.parseColor("#064E3B")         // fresh sunny-mild emerald
+      "rain" -> Color.parseColor("#0C4A6E")
+      "hot_sun" -> Color.parseColor("#9A3412")
+      "cold" -> Color.parseColor("#1E3A5F")
+      else -> Color.parseColor("#065F46")
     }
     val ringColor = when (weatherMood) {
       "rain" -> Color.parseColor("#38BDF8")
       "hot_sun" -> Color.parseColor("#FBBF24")
       "cold" -> Color.parseColor("#93C5FD")
-      else -> Color.parseColor("#34D399")
+      else -> Color.parseColor("#6EE7B7")
     }
     p.style = Paint.Style.FILL
     p.color = bgColor
-    c.drawCircle(32f * s, 32f * s, 30f * s, p)
+    c.drawCircle(32f * s, 32f * s, 30.5f * s, p)
     p.style = Paint.Style.STROKE
-    p.strokeWidth = 2.4f * s
+    p.strokeWidth = 2.2f * s
     p.color = ringColor
-    c.drawCircle(32f * s, 32f * s, 29f * s, p)
+    c.drawCircle(32f * s, 32f * s, 29.4f * s, p)
     p.style = Paint.Style.FILL
 
-    // 2. Weather Background Effects
+    // 2. Weather Ambient Effects
     when (weatherMood) {
       "rain" -> {
-        // Animated falling raindrops
         p.color = Color.parseColor("#7DD3FC")
-        p.strokeWidth = 1.9f * s
+        p.strokeWidth = 2.0f * s
         p.strokeCap = Paint.Cap.ROUND
-        val rainShift = (walkFrame % 2) * 3.5f * s
+        val shift = (walkFrame % 4) * 2.2f * s
         val drops = arrayOf(
-          floatArrayOf(12f, 14f),
-          floatArrayOf(50f, 16f),
-          floatArrayOf(14f, 34f),
-          floatArrayOf(52f, 36f),
-          floatArrayOf(20f, 48f),
-          floatArrayOf(46f, 50f)
+          floatArrayOf(11f, 12f), floatArrayOf(51f, 14f),
+          floatArrayOf(13f, 32f), floatArrayOf(52f, 35f),
+          floatArrayOf(18f, 48f), floatArrayOf(47f, 49f)
         )
         for (d in drops) {
           val rx = d[0] * s
-          val ry = d[1] * s + rainShift
-          c.drawLine(rx, ry, rx - 2.2f * s, ry + 5.2f * s, p)
+          val ry = d[1] * s + shift
+          c.drawLine(rx, ry, rx - 2.3f * s, ry + 5.4f * s, p)
         }
       }
       "hot_sun" -> {
-        // Glowing sun & animated sunbeams in top-right
         val sunX = 50f * s
         val sunY = 14f * s
         p.color = Color.parseColor("#FDE047")
         c.drawCircle(sunX, sunY, 5.2f * s, p)
-        p.strokeWidth = 1.7f * s
+        p.strokeWidth = 1.8f * s
         p.strokeCap = Paint.Cap.ROUND
-        val angleOffset = (walkFrame % 2) * 0.35
+        val aOff = (walkFrame % 2) * 0.38
         for (k in 0 until 8) {
-          val a = k * (Math.PI / 4.0) + angleOffset
-          val r1 = 6.8f * s
-          val r2 = 9.4f * s
+          val a = k * (Math.PI / 4.0) + aOff
           c.drawLine(
-            sunX + (cos(a) * r1).toFloat(),
-            sunY + (sin(a) * r1).toFloat(),
-            sunX + (cos(a) * r2).toFloat(),
-            sunY + (sin(a) * r2).toFloat(),
+            sunX + (cos(a) * 6.8f * s).toFloat(),
+            sunY + (sin(a) * 6.8f * s).toFloat(),
+            sunX + (cos(a) * 9.8f * s).toFloat(),
+            sunY + (sin(a) * 9.8f * s).toFloat(),
             p
           )
         }
       }
       "cold" -> {
-        // Soft snowflakes
         p.color = Color.parseColor("#E0F2FE")
-        val snowShift = (walkFrame % 2) * 2.5f * s
-        c.drawCircle(13f * s, 18f * s + snowShift, 1.9f * s, p)
-        c.drawCircle(50f * s, 16f * s + snowShift, 2.2f * s, p)
-        c.drawCircle(15f * s, 42f * s + snowShift, 1.6f * s, p)
-        c.drawCircle(49f * s, 39f * s + snowShift, 1.8f * s, p)
+        val shift = (walkFrame % 4) * 1.6f * s
+        c.drawCircle(13f * s, 16f * s + shift, 2.0f * s, p)
+        c.drawCircle(50f * s, 15f * s + shift, 2.2f * s, p)
+        c.drawCircle(14f * s, 40f * s + shift, 1.7f * s, p)
+        c.drawCircle(49f * s, 38f * s + shift, 1.9f * s, p)
       }
       else -> {
-        // Soft floating sunny cloud + sparkles
-        p.color = Color.argb(95, 255, 255, 255)
-        c.drawCircle(47f * s, 15f * s, 4.2f * s, p)
-        c.drawCircle(51f * s, 16f * s, 3.4f * s, p)
-        c.drawCircle(43f * s, 16.5f * s, 3.0f * s, p)
-        p.color = Color.parseColor("#FDE047")
-        c.drawCircle(15f * s, 16f * s, 2.0f * s, p)
+        p.color = Color.argb(110, 255, 255, 255)
+        c.drawCircle(47f * s, 14f * s, 4.0f * s, p)
+        c.drawCircle(51f * s, 15f * s, 3.2f * s, p)
+        c.drawCircle(43f * s, 15.5f * s, 2.8f * s, p)
+        p.color = Color.parseColor("#FEF08A")
+        c.drawCircle(14f * s, 15f * s + (if (walkFrame % 2 == 0) -1f * s else 1f * s), 2.1f * s, p)
       }
     }
 
     val cx = 32f * s
-    val headY = (if (weatherMood == "rain") 32f else 27f) * s + bobY
+    val headY = (if (weatherMood == "rain") 33f else 28f) * s + bobY
 
-    // 3. Cute Legs (walking animation!)
-    p.color = Color.parseColor("#334155")
-    p.strokeWidth = 3.8f * s
-    p.strokeCap = Paint.Cap.ROUND
-    val hipY = headY + 19f * s
-    val footY = hipY + 9f * s
-    c.drawLine(cx - 3.5f * s, hipY, cx - 3.5f * s + stepSwing, footY, p)
-    c.drawLine(cx + 3.5f * s, hipY, cx + 3.5f * s - stepSwing, footY, p)
+    // Ground soft shadow (squishes with walk bounce!)
+    p.color = Color.argb(75, 0, 0, 0)
+    val shadowW = if (walkFrame % 2 == 0) 11f * s else 13f * s
+    c.drawOval(RectF(cx - shadowW, headY + 23.5f * s, cx + shadowW, headY + 27.5f * s), p)
 
-    // Tiny shoes
-    p.color = if (weatherMood == "rain") Color.parseColor("#FACC15") else Color.parseColor("#F97316")
-    c.drawCircle(cx - 3.5f * s + stepSwing, footY, 2.3f * s, p)
-    c.drawCircle(cx + 3.5f * s - stepSwing, footY, 2.3f * s, p)
+    // Wagging fluffy white tail on the left
+    p.color = Color.parseColor("#F8FAFC")
+    val tailY = headY + 14f * s + (if (walkFrame % 2 == 0) -2.2f * s else 1.5f * s)
+    c.drawCircle(cx - 11.5f * s, tailY, 3.4f * s, p)
 
-    // 4. Cute Chibi Body (outfit adapts to weather & temperature!)
-    val outfitColor = when (weatherMood) {
-      "rain" -> Color.parseColor("#FACC15")     // bright yellow raincoat
-      "hot_sun" -> Color.parseColor("#38BDF8")  // cool breathable sky tee
-      "cold" -> Color.parseColor("#60A5FA")     // cozy winter puffer jacket
-      else -> Color.parseColor("#FB923C")       // cheerful coral travel hoodie
-    }
-    p.color = outfitColor
-    c.drawRoundRect(
-      RectF(cx - 8.5f * s, headY + 8.5f * s, cx + 8.5f * s, hipY + 1.5f * s),
-      5.5f * s,
-      5.5f * s,
-      p
-    )
+    // Bouncy little white paws
+    p.color = Color.parseColor("#FFFFFF")
+    val pawY = headY + 21.5f * s
+    c.drawOval(RectF(cx - 8f * s + stepSwing, pawY - 2.5f * s, cx - 1.5f * s + stepSwing, pawY + 3.2f * s), p)
+    c.drawOval(RectF(cx + 1.5f * s - stepSwing, pawY - 2.5f * s, cx + 8f * s - stepSwing, pawY + 3.2f * s), p)
 
-    // Arms
-    p.color = outfitColor
-    p.strokeWidth = 3.2f * s
-    if (weatherMood == "rain") {
-      // Right arm raised holding umbrella handle!
-      c.drawLine(cx + 7.5f * s, headY + 11f * s, cx + 12.5f * s, headY + 4f * s, p)
-      c.drawLine(cx - 7.5f * s, headY + 11f * s, cx - 11f * s, headY + 16f * s, p)
-    } else {
-      c.drawLine(cx - 7.5f * s, headY + 11f * s, cx - 11.5f * s, headY + 15f * s - stepSwing * 0.4f, p)
-      c.drawLine(cx + 7.5f * s, headY + 11f * s, cx + 11.5f * s, headY + 15f * s + stepSwing * 0.4f, p)
-    }
+    // Chubby squishy Xiaobai white body
+    p.color = Color.parseColor("#FFFFFF")
+    c.drawOval(RectF(cx - 11f * s, headY + 6.5f * s, cx + 11f * s, headY + 22.5f * s), p)
 
-    // Cold weather fluttering red scarf
-    if (weatherMood == "cold") {
-      p.color = Color.parseColor("#EF4444")
-      c.drawRoundRect(
-        RectF(cx - 8.5f * s, headY + 7.2f * s, cx + 8.5f * s, headY + 11.5f * s),
-        2.5f * s,
-        2.5f * s,
-        p
-      )
-      // Fluttering scarf tail
-      val scarfEnd = if (walkFrame % 2 == 0) 15f * s else 13f * s
-      c.drawRoundRect(
-        RectF(cx + 5f * s, headY + 9.5f * s, cx + scarfEnd, headY + 13.5f * s),
-        2f * s,
-        2f * s,
-        p
-      )
+    // Weather outfit over Xiaobai's squishy body
+    when (weatherMood) {
+      "rain" -> {
+        // Cute yellow raincoat cape
+        p.color = Color.parseColor("#FACC15")
+        c.drawRoundRect(RectF(cx - 11.2f * s, headY + 7.5f * s, cx + 11.2f * s, headY + 20.5f * s), 6f * s, 6f * s, p)
+      }
+      "cold" -> {
+        // Cozy red scarf with fluttering tail
+        p.color = Color.parseColor("#EF4444")
+        c.drawRoundRect(RectF(cx - 10.5f * s, headY + 7.0f * s, cx + 10.5f * s, headY + 11.8f * s), 3f * s, 3f * s, p)
+        val tailLen = if (walkFrame % 2 == 0) 16.5f * s else 14f * s
+        c.drawRoundRect(RectF(cx + 5f * s, headY + 9.2f * s, cx + tailLen, headY + 13.5f * s), 2f * s, 2f * s, p)
+      }
+      "hot_sun" -> {
+        // Cool sky-blue summer bandana
+        p.color = Color.parseColor("#38BDF8")
+        c.drawRoundRect(RectF(cx - 9.5f * s, headY + 7.5f * s, cx + 9.5f * s, headY + 11.5f * s), 2.5f * s, 2.5f * s, p)
+      }
+      else -> {
+        // Cute coral explorer kerchief
+        p.color = Color.parseColor("#FB923C")
+        c.drawRoundRect(RectF(cx - 9.2f * s, headY + 7.5f * s, cx + 9.2f * s, headY + 11.2f * s), 2.5f * s, 2.5f * s, p)
+      }
     }
 
-    // 5. Cute Round Chibi Head
-    p.color = Color.parseColor("#FFE4C4") // warm peach skin
-    c.drawCircle(cx, headY, 9.6f * s, p)
+    // Floppy bouncy white puppy ears (signature Xiaobai look!)
+    p.color = Color.parseColor("#F1F5F9")
+    c.drawOval(RectF(cx - 16.2f * s, headY - 6.5f * s + earBounce, cx - 8.2f * s, headY + 6.5f * s + earBounce), p)
+    c.drawOval(RectF(cx + 8.2f * s, headY - 6.5f * s - earBounce, cx + 16.2f * s, headY + 6.5f * s - earBounce), p)
 
-    // Rosy cheeks
-    p.color = Color.argb(140, 251, 113, 133)
-    c.drawCircle(cx - 5.4f * s, headY + 2.5f * s, 2.1f * s, p)
-    c.drawCircle(cx + 5.4f * s, headY + 2.5f * s, 2.1f * s, p)
+    // Squishy round snow-white Xiaobai head
+    p.color = Color.parseColor("#FFFFFF")
+    c.drawOval(RectF(cx - 12.2f * s, headY - 10.2f * s, cx + 12.2f * s, headY + 9.8f * s), p)
+
+    // Rosy kawaii pink blush
+    p.color = Color.argb(165, 251, 113, 133)
+    c.drawOval(RectF(cx - 9.2f * s, headY + 1.2f * s, cx - 4.8f * s, headY + 4.2f * s), p)
+    c.drawOval(RectF(cx + 4.8f * s, headY + 1.2f * s, cx + 9.2f * s, headY + 4.2f * s), p)
 
     // Eyes / Sunglasses
     if (weatherMood == "hot_sun") {
-      // Cool UV sunglasses!
       p.color = Color.parseColor("#0F172A")
-      c.drawRoundRect(RectF(cx - 7.6f * s, headY - 2.6f * s, cx - 0.8f * s, headY + 2.2f * s), 1.8f * s, 1.8f * s, p)
-      c.drawRoundRect(RectF(cx + 0.8f * s, headY - 2.6f * s, cx + 7.6f * s, headY + 2.2f * s), 1.8f * s, 1.8f * s, p)
-      p.strokeWidth = 1.4f * s
-      c.drawLine(cx - 1f * s, headY - 0.4f * s, cx + 1f * s, headY - 0.4f * s, p)
-      // Sunglasses shine
+      c.drawRoundRect(RectF(cx - 8.6f * s, headY - 3.2f * s, cx - 0.8f * s, headY + 2.0f * s), 2f * s, 2f * s, p)
+      c.drawRoundRect(RectF(cx + 0.8f * s, headY - 3.2f * s, cx + 8.6f * s, headY + 2.0f * s), 2f * s, 2f * s, p)
+      p.strokeWidth = 1.6f * s
+      c.drawLine(cx - 1f * s, headY - 0.8f * s, cx + 1f * s, headY - 0.8f * s, p)
       p.color = Color.WHITE
-      c.drawCircle(cx - 5.2f * s, headY - 0.9f * s, 0.9f * s, p)
-      c.drawCircle(cx + 3.2f * s, headY - 0.9f * s, 0.9f * s, p)
+      c.drawCircle(cx - 6.0f * s, headY - 1.4f * s, 1.0f * s, p)
+      c.drawCircle(cx + 3.4f * s, headY - 1.4f * s, 1.0f * s, p)
       // Cute sweat drop
       p.color = Color.parseColor("#38BDF8")
-      c.drawCircle(cx + 9.2f * s, headY - 3.8f * s, 1.7f * s, p)
+      c.drawCircle(cx + 10.8f * s, headY - 4.5f * s, 1.9f * s, p)
     } else {
-      // Sparkling cute eyes
+      // Big kawaii sparkling dot eyes
       p.color = Color.parseColor("#1E293B")
-      c.drawCircle(cx - 3.4f * s, headY - 0.6f * s, 1.7f * s, p)
-      c.drawCircle(cx + 3.4f * s, headY - 0.6f * s, 1.7f * s, p)
+      c.drawCircle(cx - 4.4f * s, headY - 1.0f * s, 2.0f * s, p)
+      c.drawCircle(cx + 4.4f * s, headY - 1.0f * s, 2.0f * s, p)
       p.color = Color.WHITE
-      c.drawCircle(cx - 3.9f * s, headY - 1.2f * s, 0.65f * s, p)
-      c.drawCircle(cx + 2.9f * s, headY - 1.2f * s, 0.65f * s, p)
+      c.drawCircle(cx - 5.0f * s, headY - 1.7f * s, 0.75f * s, p)
+      c.drawCircle(cx + 3.8f * s, headY - 1.7f * s, 0.75f * s, p)
     }
 
-    // Happy smile
+    // Cute tiny puppy nose + happy "w" smile
+    p.color = Color.parseColor("#334155")
+    c.drawOval(RectF(cx - 1.4f * s, headY + 0.6f * s, cx + 1.4f * s, headY + 2.4f * s), p)
     p.style = Paint.Style.STROKE
-    p.color = Color.parseColor("#9A3412")
-    p.strokeWidth = 1.4f * s
-    c.drawArc(
-      RectF(cx - 2.6f * s, headY + 1.5f * s, cx + 2.6f * s, headY + 5.2f * s),
-      15f,
-      150f,
-      false,
-      p
-    )
+    p.color = Color.parseColor("#475569")
+    p.strokeWidth = 1.3f * s
+    c.drawArc(RectF(cx - 3.2f * s, headY + 1.6f * s, cx, headY + 4.8f * s), 10f, 160f, false, p)
+    c.drawArc(RectF(cx, headY + 1.6f * s, cx + 3.2f * s, headY + 4.8f * s), 10f, 160f, false, p)
     p.style = Paint.Style.FILL
 
-    // 6. Weather Headgear / Umbrella!
+    // Weather Headgear / Umbrella
     when (weatherMood) {
       "rain" -> {
-        // Umbrella stick held by right hand up through canopy
+        // Umbrella held overhead
         p.color = Color.parseColor("#E2E8F0")
         p.strokeWidth = 2.0f * s
-        c.drawLine(cx + 12.5f * s, headY + 5f * s, cx + 2f * s, headY - 14.5f * s, p)
-        // Bright coral-red cute umbrella dome!
-        val umbRect = RectF(cx - 17f * s, headY - 21f * s, cx + 19f * s, headY - 3f * s)
+        c.drawLine(cx + 12f * s, headY + 11f * s, cx + 1f * s, headY - 14.5f * s, p)
         p.color = Color.parseColor("#FB7185")
-        c.drawArc(umbRect, 180f, 180f, true, p)
-        // Cute white stripe accent on umbrella
+        c.drawArc(RectF(cx - 18f * s, headY - 22f * s, cx + 20f * s, headY - 3f * s), 180f, 180f, true, p)
         p.color = Color.parseColor("#FDA4AF")
-        c.drawArc(RectF(cx - 6f * s, headY - 21f * s, cx + 8f * s, headY - 3f * s), 180f, 180f, true, p)
-        // Umbrella top tip
+        c.drawArc(RectF(cx - 6.5f * s, headY - 22f * s, cx + 8.5f * s, headY - 3f * s), 180f, 180f, true, p)
         p.color = Color.parseColor("#FDE047")
-        c.drawCircle(cx + 1f * s, headY - 21.5f * s, 1.8f * s, p)
+        c.drawCircle(cx + 1f * s, headY - 22.5f * s, 1.9f * s, p)
       }
       "hot_sun" -> {
-        // Wide-brim straw sunhat!
+        // Wide straw sunhat
         p.color = Color.parseColor("#FDE047")
-        c.drawOval(RectF(cx - 14.5f * s, headY - 10.5f * s, cx + 14.5f * s, headY - 4.2f * s), p)
-        c.drawArc(RectF(cx - 9f * s, headY - 16.5f * s, cx + 9f * s, headY - 4.5f * s), 180f, 180f, true, p)
-        // Coral hat ribbon
+        c.drawOval(RectF(cx - 16f * s, headY - 12.5f * s, cx + 16f * s, headY - 5.5f * s), p)
+        c.drawArc(RectF(cx - 10f * s, headY - 18.5f * s, cx + 10f * s, headY - 6f * s), 180f, 180f, true, p)
         p.color = Color.parseColor("#F97316")
-        c.drawRect(cx - 8.5f * s, headY - 9.2f * s, cx + 8.5f * s, headY - 7.0f * s, p)
+        c.drawRect(cx - 9.5f * s, headY - 11.2f * s, cx + 9.5f * s, headY - 8.8f * s, p)
       }
       "cold" -> {
-        // Cozy knitted beanie with pom-pom
+        // Knitted winter beanie with fluffy pom-pom
         p.color = Color.parseColor("#3B82F6")
-        c.drawArc(RectF(cx - 10.2f * s, headY - 15.5f * s, cx + 10.2f * s, headY - 1.5f * s), 180f, 180f, true, p)
+        c.drawArc(RectF(cx - 11.5f * s, headY - 17.5f * s, cx + 11.5f * s, headY - 3f * s), 180f, 180f, true, p)
         p.color = Color.parseColor("#DBEAFE")
-        c.drawRoundRect(RectF(cx - 10.5f * s, headY - 9.5f * s, cx + 10.5f * s, headY - 5.5f * s), 2.5f * s, 2.5f * s, p)
-        c.drawCircle(cx, headY - 16.5f * s, 3.0f * s, p)
+        c.drawRoundRect(RectF(cx - 11.8f * s, headY - 11.2f * s, cx + 11.8f * s, headY - 7.0f * s), 2.8f * s, 2.8f * s, p)
+        c.drawCircle(cx, headY - 18.5f * s, 3.2f * s, p)
       }
       else -> {
-        // Cheerful explorer cap + tiny green sprout
-        p.color = Color.parseColor("#10B981")
-        c.drawArc(RectF(cx - 9.8f * s, headY - 14.5f * s, cx + 9.8f * s, headY - 1.5f * s), 180f, 180f, true, p)
-        c.drawRoundRect(RectF(cx - 4f * s, headY - 9.2f * s, cx + 12.5f * s, headY - 6.0f * s), 2.2f * s, 2.2f * s, p)
-        p.color = Color.parseColor("#FEF08A")
-        c.drawCircle(cx, headY - 11.2f * s, 1.8f * s, p)
+        // Cute green sprout on Xiaobai's head!
+        p.color = Color.parseColor("#34D399")
+        p.strokeWidth = 2.0f * s
+        c.drawLine(cx, headY - 10f * s, cx, headY - 14.5f * s, p)
+        c.drawOval(RectF(cx - 5.5f * s, headY - 18f * s, cx + 0.5f * s, headY - 13f * s), p)
+        c.drawOval(RectF(cx - 0.5f * s, headY - 18f * s, cx + 5.5f * s, headY - 13f * s), p)
       }
     }
 
@@ -413,9 +448,8 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
       } catch (_: Throwable) {
       }
 
-      // Attach our weather-adaptive cute cartoon traveler right on the native progress tracker!
       try {
-        val trackerIcon = Icon.createWithBitmap(buildCuteWeatherTravelerBitmap(96, weatherMood, walkFrame))
+        val trackerIcon = Icon.createWithBitmap(buildCuteXiaobaiBitmap(96, weatherMood, walkFrame))
         styleClass.getMethod("setProgressTrackerIcon", Icon::class.java)
           .invoke(styleObj, trackerIcon)
       } catch (t: Throwable) {
@@ -426,7 +460,7 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
         "rain" -> Color.parseColor("#38BDF8")
         "hot_sun" -> Color.parseColor("#F59E0B")
         "cold" -> Color.parseColor("#60A5FA")
-        else -> Color.parseColor("#F97316")
+        else -> Color.parseColor("#10B981")
       }
 
       val safeTotal = max(1, totalCount)
@@ -456,6 +490,111 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
     }
   }
 
+  private fun postLiveNotification(isFrameTick: Boolean): Boolean {
+    val nm = getNotificationManager()
+    ensureChannel(nm)
+
+    val launchIntent = reactContext.packageManager.getLaunchIntentForPackage(reactContext.packageName)?.apply {
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+    }
+    val pendingIntent = if (launchIntent != null) {
+      PendingIntent.getActivity(
+        reactContext,
+        9001,
+        launchIntent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+      )
+    } else {
+      null
+    }
+
+    val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      Notification.Builder(reactContext, CHANNEL_ID)
+    } else {
+      @Suppress("DEPRECATION")
+      Notification.Builder(reactContext)
+    }
+
+    val largeAvatarBmp = buildCuteXiaobaiBitmap(160, lastMood, currentWalkFrame)
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+      builder.setSmallIcon(buildSmallXiaobaiIcon(lastMood, currentWalkFrame))
+    } else {
+      builder.setSmallIcon(reactContext.applicationInfo.icon)
+    }
+
+    builder
+      .setLargeIcon(largeAvatarBmp)
+      .setContentTitle(lastTitle)
+      .setContentText(lastBody)
+      .setOngoing(true)
+      .setOnlyAlertOnce(true)
+      .setAutoCancel(false)
+      .setColorized(false)
+      .setCategory(Notification.CATEGORY_NAVIGATION)
+      .setVisibility(Notification.VISIBILITY_PUBLIC)
+
+    if (lastSubText.isNotBlank()) {
+      builder.setSubText(lastSubText)
+    }
+    if (pendingIntent != null) {
+      builder.setContentIntent(pendingIntent)
+    }
+
+    if (Build.VERSION.SDK_INT >= 36) {
+      val extras = Bundle().apply {
+        putBoolean("android.requestPromotedOngoing", true)
+      }
+      builder.addExtras(extras)
+
+      try {
+        builder.javaClass.getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
+          .invoke(builder, true)
+      } catch (t: Throwable) {
+        if (!isFrameTick) Log.w(TAG, "setRequestPromotedOngoing failed: \${t.message}")
+      }
+
+      try {
+        builder.javaClass.getMethod("setShortCriticalText", CharSequence::class.java)
+          .invoke(builder, lastChip)
+      } catch (t: Throwable) {
+        if (!isFrameTick) Log.w(TAG, "setShortCriticalText failed: \${t.message}")
+      }
+
+      val progressStyle = buildProgressStyle(lastProgressInt, lastCompleted, lastTotal, lastMood, currentWalkFrame)
+      if (progressStyle != null) {
+        builder.setStyle(progressStyle)
+      }
+    } else {
+      builder.setProgress(1000, lastProgressInt, false)
+    }
+
+    val notification = builder.build()
+    val canPromoted = canPostPromoted(nm)
+    nm.notify(NOTIFICATION_ID, notification)
+
+    if (!isFrameTick) {
+      var hasPromotable = false
+      if (Build.VERSION.SDK_INT >= 36) {
+        try {
+          hasPromotable = (notification.javaClass.getMethod("hasPromotableCharacteristics")
+            .invoke(notification) as? Boolean) ?: false
+        } catch (_: Throwable) {
+        }
+      }
+      Log.i(
+        TAG,
+        "Posted Xiaobai Live Update: mood=\$lastMood, chip=\$lastChip, canPostPromoted=\$canPromoted, hasPromotable=\$hasPromotable"
+      )
+      if (Build.VERSION.SDK_INT >= 36 && !canPromoted && !promptedPromotionSettings) {
+        promptedPromotionSettings = true
+        openPromotionSettings()
+      }
+      return canPromoted && hasPromotable
+    }
+    return canPromoted
+  }
+
   @ReactMethod
   fun canDrawCapsule(promise: Promise) {
     promise.resolve(canPostPromoted(getNotificationManager()))
@@ -470,124 +609,33 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
   @ReactMethod
   fun startOrUpdateCapsule(payload: ReadableMap, promise: Promise) {
     try {
-      val nm = getNotificationManager()
-      ensureChannel(nm)
-
-      val titleText = if (payload.hasKey("title")) payload.getString("title") ?: "步履寻味 · 行程中" else "步履寻味 · 行程中"
-      val bodyText = if (payload.hasKey("body")) payload.getString("body") ?: "" else ""
+      lastTitle = if (payload.hasKey("title")) payload.getString("title") ?: "步履寻味" else "步履寻味"
+      lastBody = if (payload.hasKey("body")) payload.getString("body") ?: "" else ""
       val rawChip = if (payload.hasKey("chipText")) payload.getString("chipText") ?: "行程中" else "行程中"
-      val subText = if (payload.hasKey("subText")) payload.getString("subText") ?: "" else ""
-      val weatherMood = if (payload.hasKey("weatherMood")) payload.getString("weatherMood") ?: "sunny_mild" else "sunny_mild"
-      val walkFrame = if (payload.hasKey("walkFrame")) payload.getInt("walkFrame") else 0
-      val completedCount = if (payload.hasKey("completedCount")) payload.getInt("completedCount") else 0
-      val totalCount = max(1, if (payload.hasKey("totalCount")) payload.getInt("totalCount") else 1)
+      lastChip = rawChip.trim().take(10).ifEmpty { "行程中" }
+      lastSubText = if (payload.hasKey("subText")) payload.getString("subText") ?: "" else ""
+      lastMood = if (payload.hasKey("weatherMood")) payload.getString("weatherMood") ?: "sunny_mild" else "sunny_mild"
+      if (payload.hasKey("walkFrame")) {
+        currentWalkFrame = payload.getInt("walkFrame") % 4
+      }
+      lastCompleted = if (payload.hasKey("completedCount")) payload.getInt("completedCount") else 0
+      lastTotal = max(1, if (payload.hasKey("totalCount")) payload.getInt("totalCount") else 1)
       val progressRatio = if (payload.hasKey("progressRatio")) {
         payload.getDouble("progressRatio").coerceIn(0.0, 1.0)
       } else {
-        completedCount.toDouble() / totalCount.toDouble()
+        lastCompleted.toDouble() / lastTotal.toDouble()
       }
-      val progressInt = (progressRatio * 1000.0).toInt().coerceIn(0, 1000)
+      lastProgressInt = (progressRatio * 1000.0).toInt().coerceIn(0, 1000)
 
-      val shortChip = rawChip.trim().take(10).ifEmpty { "\$completedCount/\$totalCount" }
+      val ok = postLiveNotification(isFrameTick = false)
 
-      val launchIntent = reactContext.packageManager.getLaunchIntentForPackage(reactContext.packageName)?.apply {
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-      }
-      val pendingIntent = if (launchIntent != null) {
-        PendingIntent.getActivity(
-          reactContext,
-          9001,
-          launchIntent,
-          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-      } else {
-        null
+      if (!isAnimating) {
+        isAnimating = true
+        mainHandler.removeCallbacks(animRunnable)
+        mainHandler.postDelayed(animRunnable, ANIM_INTERVAL_MS)
       }
 
-      val smallIconRes = reactContext.applicationInfo.icon
-      val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        Notification.Builder(reactContext, CHANNEL_ID)
-      } else {
-        @Suppress("DEPRECATION")
-        Notification.Builder(reactContext)
-      }
-
-      val largeAvatarBmp = buildCuteWeatherTravelerBitmap(160, weatherMood, walkFrame)
-
-      builder
-        .setSmallIcon(smallIconRes)
-        .setLargeIcon(largeAvatarBmp)
-        .setContentTitle(titleText)
-        .setContentText(bodyText)
-        .setOngoing(true)
-        .setOnlyAlertOnce(true)
-        .setAutoCancel(false)
-        .setColorized(false)
-        .setCategory(Notification.CATEGORY_NAVIGATION)
-        .setVisibility(Notification.VISIBILITY_PUBLIC)
-
-      if (subText.isNotBlank()) {
-        builder.setSubText(subText)
-      }
-      if (pendingIntent != null) {
-        builder.setContentIntent(pendingIntent)
-      }
-
-      // Android 16 / 17 (API 36 / 37) Official Live Updates Promotion + ProgressStyle
-      if (Build.VERSION.SDK_INT >= 36) {
-        val extras = Bundle().apply {
-          putBoolean("android.requestPromotedOngoing", true)
-        }
-        builder.addExtras(extras)
-
-        try {
-          builder.javaClass.getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
-            .invoke(builder, true)
-        } catch (t: Throwable) {
-          Log.w(TAG, "setRequestPromotedOngoing reflection failed: \${t.message}")
-        }
-
-        try {
-          builder.javaClass.getMethod("setShortCriticalText", CharSequence::class.java)
-            .invoke(builder, shortChip)
-        } catch (t: Throwable) {
-          Log.w(TAG, "setShortCriticalText reflection failed: \${t.message}")
-        }
-
-        val progressStyle = buildProgressStyle(progressInt, completedCount, totalCount, weatherMood, walkFrame)
-        if (progressStyle != null) {
-          builder.setStyle(progressStyle)
-        }
-      } else {
-        builder.setProgress(1000, progressInt, false)
-      }
-
-      val notification = builder.build()
-
-      var hasPromotable = false
-      if (Build.VERSION.SDK_INT >= 36) {
-        try {
-          hasPromotable = (notification.javaClass.getMethod("hasPromotableCharacteristics")
-            .invoke(notification) as? Boolean) ?: false
-        } catch (t: Throwable) {
-          Log.w(TAG, "hasPromotableCharacteristics check failed: \${t.message}")
-        }
-      }
-
-      val canPromoted = canPostPromoted(nm)
-      nm.notify(NOTIFICATION_ID, notification)
-
-      Log.i(
-        TAG,
-        "Posted Native Live Update: sdk=\${Build.VERSION.SDK_INT}, mood=\$weatherMood, frame=\$walkFrame, canPostPromoted=\$canPromoted, hasPromotable=\$hasPromotable, chip=\$shortChip"
-      )
-
-      if (Build.VERSION.SDK_INT >= 36 && !canPromoted && !promptedPromotionSettings) {
-        promptedPromotionSettings = true
-        openPromotionSettings()
-      }
-
-      promise.resolve(canPromoted && hasPromotable)
+      promise.resolve(ok)
     } catch (e: Exception) {
       Log.e(TAG, "startOrUpdateCapsule failed: \${e.message}", e)
       promise.reject("CAPSULE_ERROR", e.message, e)
@@ -596,13 +644,21 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
 
   @ReactMethod
   fun stopCapsule(promise: Promise) {
+    isAnimating = false
+    mainHandler.removeCallbacks(animRunnable)
     try {
       getNotificationManager().cancel(NOTIFICATION_ID)
-      Log.i(TAG, "Cancelled Native Live Update capsule")
+      Log.i(TAG, "Cancelled Xiaobai Live Update capsule")
       promise.resolve(true)
     } catch (e: Exception) {
       promise.resolve(false)
     }
+  }
+
+  override fun invalidate() {
+    isAnimating = false
+    mainHandler.removeCallbacks(animRunnable)
+    super.invalidate()
   }
 }
 `;

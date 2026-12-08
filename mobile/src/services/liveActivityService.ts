@@ -181,12 +181,15 @@ export async function startOrUpdateLiveRouteDisplay(params: {
       ? Math.max(0, Math.round((distanceToNextMeters * 1.18) / (Math.max(45, strideCm) / 100)))
       : null;
 
+  const shortStopName = nextStop ? nextStop.name.replace(/（.*?）|\(.*?\)/g, '').trim() : '';
+
+  // Concise expanded card: 1 clean title (destination + distance), 1 clean body (steps)
   const title = nextStop
-    ? `${nextStop.name}${distStr ? ` · ${distStr}` : ''}${distToNextSteps !== null ? ` (约${distToNextSteps}步)` : ''} (${completedCount}/${totalCount})`
-    : `行程已全部打卡 (${completedCount}/${totalCount})`;
+    ? `${shortStopName}${distStr ? ` · ${distStr}` : ''}`
+    : `行程已全部完成`;
   const body = nextStop
-    ? `本次已走 ${currentSteps.toLocaleString()} 步 · ${transitBrief}${nextStop.transitDetail?.howToRide && nextStop.needsSubway ? ` | ${nextStop.transitDetail.howToRide}` : ''}`
-    : `${session.plan.title} 已全部完成 · 本次实走 ${currentSteps.toLocaleString()} 步`;
+    ? `已走 ${currentSteps.toLocaleString()}步${distToNextSteps !== null ? ` · 还差 ${distToNextSteps.toLocaleString()}步` : ''}`
+    : `本次实走 ${currentSteps.toLocaleString()}步 · ${completedCount}/${totalCount}站`;
 
   // 1. Native iOS Dynamic Island / Live Activity when available
   const bridge = getNativeDynamicIslandBridge();
@@ -232,10 +235,11 @@ export async function startOrUpdateLiveRouteDisplay(params: {
       const weatherState = resolveWeatherMood(effectiveButler);
       walkFrameCounter = (walkFrameCounter + 1) % 4;
 
-      const chipCore = nextStop
-        ? distStr || (distToNextSteps !== null ? `${distToNextSteps}步` : nextStop.name.slice(0, 4))
-        : `${completedCount}/${totalCount}`;
-      const chipText = `${weatherState.emoji}${weatherState.tempLabel ? `${weatherState.tempLabel}` : ''}${chipCore}`.slice(0, 10);
+      // Collapsed capsule prioritizes THIS STOP'S DESTINATION NAME (most important info!)
+      const destCompact = shortStopName.slice(0, distStr ? 5 : 8);
+      const chipText = nextStop
+        ? `${destCompact}${distStr ? `·${distStr}` : ''}`.slice(0, 10)
+        : `已完成`;
 
       let subProgress = 0;
       if (nextStop && distanceToNextMeters !== null && distanceToNextMeters !== undefined) {
@@ -247,7 +251,7 @@ export async function startOrUpdateLiveRouteDisplay(params: {
       const progressRatio =
         totalCount > 0 ? Math.min(1, (completedCount + (nextStop ? subProgress : 0)) / totalCount) : 0;
 
-      const subText = `${weatherState.emoji} ${weatherState.moodTag}${weatherState.tempLabel ? ` ${weatherState.tempLabel}C` : ''} · ${completedCount}/${totalCount}站`;
+      const subText = `${weatherState.emoji}${weatherState.tempLabel} · ${completedCount}/${totalCount}站`;
 
       await androidCapsule.startOrUpdateCapsule({
         title,

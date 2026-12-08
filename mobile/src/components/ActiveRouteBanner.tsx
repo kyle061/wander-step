@@ -12,6 +12,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { ActiveRouteSession, PlanStop } from '../types';
 import { theme } from '../theme';
 import { haversineMeters } from '../services/cloudSyncService';
+import { metersToSteps, straightToRoadMeters } from '../utils/distanceSteps';
 import { openAmapNavigation } from './RouteMapCard';
 import { GlassSurface } from './GlassSurface';
 
@@ -20,6 +21,8 @@ interface Props {
   nextStop: PlanStop | null;
   currentLocation?: { lat: number; lng: number; isSimulated?: boolean };
   distanceToNextMeters: number | null;
+  strideCm: number;
+  currentSteps: number;
   onPressOpenPlanner: () => void;
   onPressStopDetail: (stop: PlanStop) => void;
   onStopRoute: () => void;
@@ -50,6 +53,8 @@ export function ActiveRouteBanner({
   nextStop,
   currentLocation,
   distanceToNextMeters,
+  strideCm,
+  currentSteps,
   onPressOpenPlanner,
   onPressStopDetail,
   onStopRoute,
@@ -114,6 +119,10 @@ export function ActiveRouteBanner({
             );
           }
           const distStr = formatDistance(distMeters);
+          const distSteps =
+            distMeters !== null && Number.isFinite(distMeters)
+              ? metersToSteps(straightToRoadMeters(distMeters), strideCm)
+              : null;
           const transitSummary = buildCompactTransitLine(stop);
 
           return (
@@ -135,12 +144,14 @@ export function ActiveRouteBanner({
                   {isDone ? (
                     <Text style={styles.doneTag}>已打卡</Text>
                   ) : distStr ? (
-                    <Text style={styles.distTag}>{distStr}</Text>
+                    <Text style={styles.distTag}>
+                      {distStr}{distSteps !== null ? ` · 约${distSteps}步` : ''}
+                    </Text>
                   ) : null}
                 </View>
 
                 <Text style={styles.transitLine} numberOfLines={1}>
-                  {transitSummary}
+                  已走 {currentSteps.toLocaleString()} 步 · {transitSummary}
                 </Text>
               </View>
 

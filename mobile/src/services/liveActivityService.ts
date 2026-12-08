@@ -141,13 +141,18 @@ export async function startOrUpdateLiveRouteDisplay(params: {
   const completedCount = session.completedStopIds.length;
   const distStr = formatDistanceText(distanceToNextMeters);
   const transitBrief = buildLiveTransitSummary(nextStop);
+  const strideCm = session.plan.metrics?.strideCm || 72;
+  const distToNextSteps =
+    distanceToNextMeters !== null && Number.isFinite(distanceToNextMeters)
+      ? Math.max(0, Math.round((distanceToNextMeters * 1.18) / (Math.max(45, strideCm) / 100)))
+      : null;
 
   const title = nextStop
-    ? `${nextStop.name}${distStr ? ` · ${distStr}` : ''} (${completedCount}/${totalCount})`
+    ? `${nextStop.name}${distStr ? ` · ${distStr}` : ''}${distToNextSteps !== null ? ` (约${distToNextSteps}步)` : ''} (${completedCount}/${totalCount})`
     : `行程已全部打卡 (${completedCount}/${totalCount})`;
   const body = nextStop
-    ? `${transitBrief}${nextStop.transitDetail?.howToRide && nextStop.needsSubway ? ` | ${nextStop.transitDetail.howToRide}` : ''}`
-    : `${session.plan.title} 已全部完成 · 今日 ${currentSteps.toLocaleString()} 步`;
+    ? `本次已走 ${currentSteps.toLocaleString()} 步 · ${transitBrief}${nextStop.transitDetail?.howToRide && nextStop.needsSubway ? ` | ${nextStop.transitDetail.howToRide}` : ''}`
+    : `${session.plan.title} 已全部完成 · 本次实走 ${currentSteps.toLocaleString()} 步`;
 
   // 1. Native iOS Dynamic Island / Live Activity when available
   const bridge = getNativeDynamicIslandBridge();

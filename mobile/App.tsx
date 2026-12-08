@@ -15,12 +15,15 @@ import {
   PoiSortMode,
   RoutePlan,
   StrideProfile,
+  TravelButlerReport,
+  TravelMode,
   VisitedSpot,
 } from './src/types';
 import {
   createRoutePlan,
   fetchClientConfig,
   fetchNearby,
+  fetchWeatherButler,
   geocodeDestination,
   reportPoiCompletion,
 } from './src/services/api';
@@ -75,6 +78,7 @@ import { UpdateModal } from './src/components/UpdateModal';
 import { GlassSurface } from './src/components/GlassSurface';
 import { LinearGradient } from 'expo-linear-gradient';
 import { theme } from './src/theme';
+import { buildDepartureDateOptions, hasValidCoordinates } from './src/utils/distanceSteps';
 
 type TabKey = 'explore' | 'planner' | 'profile';
 
@@ -96,8 +100,6 @@ function MainApp() {
     setCustomDestination,
     updateAddressMeta,
   } = useLocation();
-  const { currentSteps } = usePedometer();
-
   const [pois, setPois] = useState<Poi[]>([]);
   const [poiSource, setPoiSource] = useState<'amap' | 'osm' | 'empty'>('osm');
   const [loadingPois, setLoadingPois] = useState<boolean>(false);
@@ -115,6 +117,12 @@ function MainApp() {
   const [detailPoi, setDetailPoi] = useState<Poi | null>(null);
 
   const [intensity, setIntensity] = useState<IntensityMode>('balanced');
+  const [travelMode, setTravelMode] = useState<TravelMode>('auto');
+  const [departureDate, setDepartureDate] = useState<string>(
+    () => buildDepartureDateOptions(1)[0]?.date || new Date().toISOString().slice(0, 10)
+  );
+  const [weatherButler, setWeatherButler] = useState<TravelButlerReport | null>(null);
+  const [loadingButler, setLoadingButler] = useState<boolean>(false);
   const [userPreference, setUserPreference] = useState<string>('');
   const [plan, setPlan] = useState<RoutePlan | null>(null);
   const [savedPlans, setSavedPlans] = useState<RoutePlan[]>([]);
@@ -128,6 +136,13 @@ function MainApp() {
   const [activeSession, setActiveSession] = useState<ActiveRouteSession | null>(null);
   const [distanceToNextMeters, setDistanceToNextMeters] = useState<number | null>(null);
   const [startingRoute, setStartingRoute] = useState<boolean>(false);
+
+  // Local-only pedometer: ONLY tracks steps while an active route is started!
+  const { currentSteps } = usePedometer({
+    isTracking: Boolean(activeSession?.isActive),
+    sessionKey: activeSession?.isActive ? `${activeSession.planId}:${activeSession.startedAt}` : null,
+    planId: activeSession?.isActive ? activeSession.planId : null,
+  });
 
   // App auto-update states
   const currentAppVersion = useMemo(() => getCurrentAppVersion(), []);
@@ -147,7 +162,44 @@ function MainApp() {
   useEffect(() => {
     stepsRef.current = currentSteps;
     setTrackedStepsForBackground(currentSteps);
-  }, [currentSteps]);
+    // Keep native Dynamic Island capsule updated with live local walked steps
+    if (activeSession?.isActive && currentSteps > 0 && currentSteps % 15 === 0) {
+      refreshBackgroundLiveDisplay(
+        currentSteps,
+        hasValidCoordinates(locationRef.current)
+          ? { lat: locationRef.current.lat, lng: locationRef.current.lng }
+          : undefined
+      ).catch(() => {});
+    }
+  }, [currentSteps, activeSession?.isActive]);
+
+  // Fetch Weather + Travel Butler advice whenever location, departure date, or travel mode changes
+  useEffect(() => {
+    if (!hasValidCoordinates(location)) return;
+    let cancelled = false;
+    setLoadingButler(true);
+    fetchWeatherButler({
+      lat: location.lat,
+      lng: location.lng,
+      city: location.city,
+      date: departureDate,
+      travelMode,
+    })
+      .then((res) => {
+        if (!cancelled && res.butler) {
+          setWeatherButler(res.butler);
+        }
+      })
+      .catch(() => {
+        // keep previous butler report if offline
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingButler(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [location.lat, location.lng, location.city, departureDate, travelMode]);
 
   useEffect(() => {
     locationRef.current = location;
@@ -602,12 +654,17 @@ function MainApp() {
         lng: location.lng,
         city: location.city,
         intensity,
+        travelMode,
+        departureDate,
         selectedPoiIds,
         userPreference,
         strideCm,
         pois,
       });
       setPlan(res.plan);
+      if (res.plan.weatherButler) {
+        setWeatherButler(res.plan.weatherButler);
+      }
       setCompletedStopIds([]);
       // Only persist & upload the full route to cloud when the user explicitly starts ("开启此路线")
     } catch (err: any) {
@@ -620,6 +677,8 @@ function MainApp() {
     location.lng,
     location.city,
     intensity,
+    travelMode,
+    departureDate,
     selectedPoiIds,
     userPreference,
     strideCm,
@@ -818,6 +877,7 @@ function MainApp() {
         {activeTab === 'explore' && (
           <ExploreScreen
             location={location}
+            strideCm={strideCm}
             permissionStatus={permissionStatus}
             canAskAgain={canAskAgain}
             locating={locating}
@@ -857,7 +917,12 @@ function MainApp() {
         {activeTab === 'planner' && (
           <PlannerScreen
             location={location}
+            strideCm={strideCm}
             intensity={intensity}
+            travelMode={travelMode}
+            departureDate={departureDate}
+            weatherButler={weatherButler}
+            loadingButler={loadingButler}
             userPreference={userPreference}
             selectedPoiCount={selectedPoiIds.length}
             plan={plan}
@@ -871,6 +936,8 @@ function MainApp() {
             visitedSpots={visitedSpots}
             currentSteps={currentSteps}
             onChangeIntensity={setIntensity}
+            onChangeTravelMode={setTravelMode}
+            onChangeDepartureDate={setDepartureDate}
             onChangePreference={setUserPreference}
             onGeneratePlan={handleGeneratePlan}
             onSelectSavedPlan={handleSelectSavedPlan}
@@ -883,6 +950,8 @@ function MainApp() {
         )}
         {activeTab === 'profile' && (
           <ProfileScreen
+            location={location}
+            isRouteActive={Boolean(activeSession?.isActive)}
             currentSteps={currentSteps}
             strideCm={strideCm}
             plan={plan}
@@ -922,6 +991,8 @@ function MainApp() {
           nextStop={nextActiveStop}
           currentLocation={location}
           distanceToNextMeters={distanceToNextMeters}
+          strideCm={strideCm}
+          currentSteps={currentSteps}
           onPressOpenPlanner={() => {
             setPlan(activeSession.plan);
             setActiveTab('planner');

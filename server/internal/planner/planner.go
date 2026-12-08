@@ -16,6 +16,7 @@ import (
 	"wander-step-server/internal/amap"
 	"wander-step-server/internal/config"
 	"wander-step-server/internal/detail"
+	"wander-step-server/internal/weather"
 )
 
 type intensityMeta struct {
@@ -52,6 +53,16 @@ var intensityMetas = map[string]intensityMeta{
 	},
 }
 
+type TravelOption struct {
+	Mode            string `json:"mode"` // "walk" | "subway" | "taxi"
+	Label           string `json:"label"`
+	DurationMinutes int    `json:"durationMinutes"`
+	DistanceMeters  int    `json:"distanceMeters"`
+	WalkSteps       int    `json:"walkSteps"`
+	Summary         string `json:"summary"`
+	Recommended     bool   `json:"recommended,omitempty"`
+}
+
 type PlanStop struct {
 	amap.Poi
 	Order                 int                 `json:"order"`
@@ -62,6 +73,7 @@ type PlanStop struct {
 	NeedsSubway           bool                `json:"needsSubway"`
 	TransitDistanceMeters int                 `json:"transitDistanceMeters"`
 	TransitDetail         *amap.TransitDetail `json:"transitDetail"`
+	TravelOptions         []TravelOption      `json:"travelOptions,omitempty"`
 	TransitLabel          string              `json:"transitLabel"`
 	TransitAdvice         string              `json:"transitAdvice"`
 	WalkFromPrevMeters    int                 `json:"walkFromPrevMeters"`
@@ -87,18 +99,21 @@ type PlanMetrics struct {
 }
 
 type RoutePlan struct {
-	ID             string      `json:"id"`
-	Title          string      `json:"title"`
-	Summary        string      `json:"summary"`
-	PaceAdvice     string      `json:"paceAdvice"`
-	City           string      `json:"city"`
-	Intensity      string      `json:"intensity"`
-	IntensityLabel string      `json:"intensityLabel"`
-	AIPowered      bool        `json:"aiPowered"`
-	AIError        *string     `json:"aiError"`
-	CreatedAt      string      `json:"createdAt"`
-	Metrics        PlanMetrics `json:"metrics"`
-	Stops          []PlanStop  `json:"stops"`
+	ID             string                      `json:"id"`
+	Title          string                      `json:"title"`
+	Summary        string                      `json:"summary"`
+	PaceAdvice     string                      `json:"paceAdvice"`
+	City           string                      `json:"city"`
+	Intensity      string                      `json:"intensity"`
+	IntensityLabel string                      `json:"intensityLabel"`
+	TravelMode     string                      `json:"travelMode"`
+	DepartureDate  string                      `json:"departureDate,omitempty"`
+	WeatherButler  *weather.TravelButlerReport `json:"weatherButler,omitempty"`
+	AIPowered      bool                        `json:"aiPowered"`
+	AIError        *string                     `json:"aiError"`
+	CreatedAt      string                      `json:"createdAt"`
+	Metrics        PlanMetrics                 `json:"metrics"`
+	Stops          []PlanStop                  `json:"stops"`
 }
 
 type PlanRequest struct {
@@ -107,6 +122,9 @@ type PlanRequest struct {
 	City           string
 	Pois           []amap.Poi
 	Intensity      string
+	TravelMode     string // "auto" | "walk" | "transit" | "drive"
+	DepartureDate  string // "YYYY-MM-DD"
+	WeatherButler  *weather.TravelButlerReport
 	SelectedPoiIDs []string
 	UserPreference string
 	StrideCm       int
@@ -589,11 +607,17 @@ func (s *Service) GenerateRoutePlan(ctx context.Context, req PlanRequest) RouteP
 		rawStops = selectAndOrderLocal(req.OriginLat, req.OriginLng, req.Pois, req.Intensity, req.SelectedPoiIDs, meta)
 	}
 
-	// Fetch walking + transit segments CONCURRENTLY across all stops!
+	// Fetch walking + transit + driving segments CONCURRENTLY across all stops!
 	type segResult struct {
 		walk    amap.WalkingSegment
 		transit *amap.TransitDetail
+		drive   amap.DrivingSegment
 	}
+	prefTravelMode := strings.TrimSpace(req.TravelMode)
+	if prefTravelMode != "walk" && prefTravelMode != "transit" && prefTravelMode != "drive" {
+		prefTravelMode = "auto"
+	}
+
 	segResults := make([]segResult, len(rawStops))
 	var wg sync.WaitGroup
 	for i := range rawStops {
@@ -606,11 +630,12 @@ func (s *Service) GenerateRoutePlan(ctx context.Context, req PlanRequest) RouteP
 		go func(idx int, fLat, fLng, tLat, tLng float64) {
 			defer wg.Done()
 			walk := s.amapClient.GetWalkingSegment(ctx, fLat, fLng, tLat, tLng, req.AmapKey, req.StrideCm)
+			drive := s.amapClient.GetDrivingSegment(ctx, fLat, fLng, tLat, tLng, req.AmapKey)
 			var transit *amap.TransitDetail
-			if walk.DistanceMeters > 1000 {
+			if walk.DistanceMeters > 800 || prefTravelMode == "transit" {
 				transit = s.amapClient.GetTransitSegment(ctx, fLat, fLng, tLat, tLng, req.City, req.AmapKey, req.StrideCm)
 			}
-			segResults[idx] = segResult{walk: walk, transit: transit}
+			segResults[idx] = segResult{walk: walk, transit: transit, drive: drive}
 		}(i, fromLat, fromLng, toLat, toLng)
 	}
 	wg.Wait()
@@ -626,42 +651,119 @@ func (s *Service) GenerateRoutePlan(ctx context.Context, req PlanRequest) RouteP
 	for i, ws := range rawStops {
 		seg := segResults[i].walk
 		tp := segResults[i].transit
+		drv := segResults[i].drive
 		venueSteps := amap.EstimateVenueSteps(ws.poi.Category, req.Intensity)
 
-		useRealTransit := tp != nil && len(tp.Legs) > 0 && seg.DistanceMeters > 1000
-		isTransit := useRealTransit || seg.DistanceMeters > 1500
+		useRealTransit := tp != nil && len(tp.Legs) > 0 && (seg.DistanceMeters > 800 || prefTravelMode == "transit")
 
-		transitMode := "walk"
+		// Estimate transit metrics for comparison chip even if AMap transit didn't return legs
+		estTransitWalkM := int(math.Min(700, math.Max(280, math.Round(float64(seg.DistanceMeters)*0.14))))
+		estTransitWalkMin := int(math.Max(4, math.Round(float64(estTransitWalkM)/75.0)))
+		estTransitRideMin := int(math.Max(6, math.Round(float64(seg.DistanceMeters)/450.0)))
+		estTransitTotalMin := estTransitRideMin + estTransitWalkMin
+		estTransitWalkSteps := amap.MetersToSteps(estTransitWalkM, req.StrideCm)
+		transitOptionSummary := fmt.Sprintf("地铁/公交约%d分", estTransitTotalMin)
 		if useRealTransit {
-			transitMode = tp.Mode
-			if transitMode == "bus" {
+			estTransitWalkM = tp.WalkMeters
+			estTransitWalkMin = tp.WalkMinutes
+			estTransitRideMin = tp.RideMinutes
+			estTransitTotalMin = tp.TotalMinutes
+			estTransitWalkSteps = tp.WalkSteps
+			if len(tp.Lines) > 0 {
+				transitOptionSummary = fmt.Sprintf("%s 约%d分", tp.Lines[0], tp.TotalMinutes)
+			} else {
+				transitOptionSummary = fmt.Sprintf("地铁/公交约%d分", tp.TotalMinutes)
+			}
+		}
+
+		// Determine active mode according to user's selected travelMode
+		var transitMode string
+		var isTransit bool
+		switch prefTravelMode {
+		case "walk":
+			transitMode = "walk"
+			isTransit = false
+		case "drive":
+			transitMode = "taxi"
+			isTransit = true
+		case "transit":
+			if seg.DistanceMeters <= 500 {
+				transitMode = "walk"
+				isTransit = false
+			} else {
+				transitMode = "subway"
+				isTransit = true
+			}
+		default: // "auto"
+			isTransit = useRealTransit || seg.DistanceMeters > 1500
+			transitMode = "walk"
+			if useRealTransit && seg.DistanceMeters > 1000 {
+				transitMode = tp.Mode
+				if transitMode == "bus" {
+					transitMode = "subway"
+				}
+			} else if seg.DistanceMeters > 10000 {
+				transitMode = "taxi"
+			} else if isTransit {
 				transitMode = "subway"
 			}
-		} else if seg.DistanceMeters > 10000 {
-			transitMode = "taxi"
-		} else if isTransit {
-			transitMode = "subway"
+		}
+
+		travelOptions := []TravelOption{
+			{
+				Mode:            "walk",
+				Label:           "步行",
+				DurationMinutes: seg.DurationMinutes,
+				DistanceMeters:  seg.DistanceMeters,
+				WalkSteps:       seg.WalkSteps,
+				Summary:         fmt.Sprintf("步行约%d分 · %d步", seg.DurationMinutes, seg.WalkSteps),
+				Recommended:     transitMode == "walk",
+			},
+			{
+				Mode:            "subway",
+				Label:           "地铁/公交",
+				DurationMinutes: estTransitTotalMin,
+				DistanceMeters:  seg.DistanceMeters,
+				WalkSteps:       estTransitWalkSteps,
+				Summary:         transitOptionSummary,
+				Recommended:     transitMode == "subway",
+			},
+			{
+				Mode:            "taxi",
+				Label:           "开车/打车",
+				DurationMinutes: drv.DurationMinutes,
+				DistanceMeters:  drv.DistanceMeters,
+				WalkSteps:       amap.MetersToSteps(120, req.StrideCm),
+				Summary:         fmt.Sprintf("驾车约%d分 · %.1fkm", drv.DurationMinutes, float64(drv.DistanceMeters)/1000.0),
+				Recommended:     transitMode == "taxi",
+			},
 		}
 
 		var effWalkMeters, effWalkSteps, walkOnlyMin, rideMin, effMoveMin int
-		if useRealTransit {
+		if transitMode == "taxi" {
+			effWalkMeters = 120
+			effWalkSteps = amap.MetersToSteps(effWalkMeters, req.StrideCm)
+			walkOnlyMin = 2
+			rideMin = drv.DurationMinutes
+			effMoveMin = drv.DurationMinutes + walkOnlyMin
+		} else if transitMode == "subway" && useRealTransit {
 			effWalkMeters = tp.WalkMeters
 			effWalkSteps = tp.WalkSteps
 			walkOnlyMin = tp.WalkMinutes
 			rideMin = tp.RideMinutes
 			effMoveMin = tp.TotalMinutes
-		} else if isTransit {
-			effWalkMeters = int(math.Min(700, math.Max(320, math.Round(float64(seg.DistanceMeters)*0.14))))
-			effWalkSteps = amap.MetersToSteps(effWalkMeters, req.StrideCm)
+		} else if transitMode == "subway" {
+			effWalkMeters = estTransitWalkM
+			effWalkSteps = estTransitWalkSteps
 			if ws.aiWalkMin > 0 {
 				walkOnlyMin = ws.aiWalkMin
 			} else {
-				walkOnlyMin = int(math.Max(4, math.Round(float64(effWalkMeters)/75.0)))
+				walkOnlyMin = estTransitWalkMin
 			}
 			if ws.aiRideMin > 0 {
 				rideMin = ws.aiRideMin
 			} else {
-				rideMin = int(math.Max(8, math.Round(float64(seg.DistanceMeters)/450.0)))
+				rideMin = estTransitRideMin
 			}
 			effMoveMin = rideMin + walkOnlyMin
 		} else {
@@ -693,7 +795,20 @@ func (s *Service) GenerateRoutePlan(ctx context.Context, req PlanRequest) RouteP
 		}
 
 		var td *amap.TransitDetail
-		if useRealTransit {
+		if transitMode == "taxi" {
+			td = &amap.TransitDetail{
+				Mode:         "taxi",
+				Lines:        []string{"开车/打车"},
+				Legs:         []amap.TransitLegDetail{},
+				RideMinutes:  drv.DurationMinutes,
+				WalkMinutes:  walkOnlyMin,
+				WalkMeters:   effWalkMeters,
+				WalkSteps:    effWalkSteps,
+				TotalMinutes: effMoveMin,
+				HowToRide:    fmt.Sprintf("开车/打车约 %.1fkm，预计 %d 分钟到达（建议提前查看周边停车场）", float64(drv.DistanceMeters)/1000.0, drv.DurationMinutes),
+				Source:       drv.Source,
+			}
+		} else if useRealTransit && transitMode == "subway" {
 			td = tp
 		} else if isTransit {
 			lines := []string{}
@@ -715,6 +830,7 @@ func (s *Service) GenerateRoutePlan(ctx context.Context, req PlanRequest) RouteP
 				RideMinutes:  rideMin,
 				WalkMinutes:  walkOnlyMin,
 				WalkMeters:   effWalkMeters,
+				WalkSteps:    effWalkSteps,
 				TotalMinutes: effMoveMin,
 				HowToRide:    how,
 			}
@@ -726,8 +842,9 @@ func (s *Service) GenerateRoutePlan(ctx context.Context, req PlanRequest) RouteP
 				RideMinutes:  0,
 				WalkMinutes:  walkOnlyMin,
 				WalkMeters:   effWalkMeters,
+				WalkSteps:    effWalkSteps,
 				TotalMinutes: walkOnlyMin,
-				HowToRide:    "距离较近，直接步行前往即可",
+				HowToRide:    "直接步行前往即可",
 			}
 		}
 
@@ -736,7 +853,9 @@ func (s *Service) GenerateRoutePlan(ctx context.Context, req PlanRequest) RouteP
 			linesSummary = strings.Join(td.Lines, " → ")
 		}
 		transitLabel := fmt.Sprintf("步行 %dm · 走路约 %d 分钟", effWalkMeters, walkOnlyMin)
-		if transitMode != "walk" {
+		if transitMode == "taxi" {
+			transitLabel = fmt.Sprintf("开车/打车 %.1fkm · 约 %d 分钟", float64(drv.DistanceMeters)/1000.0, drv.DurationMinutes)
+		} else if transitMode != "walk" {
 			transitLabel = fmt.Sprintf("%s · 乘车 %d 分钟 · 走路 %d 分钟", linesSummary, rideMin, walkOnlyMin)
 		}
 
@@ -767,6 +886,7 @@ func (s *Service) GenerateRoutePlan(ctx context.Context, req PlanRequest) RouteP
 			NeedsSubway:           isTransit,
 			TransitDistanceMeters: seg.DistanceMeters,
 			TransitDetail:         td,
+			TravelOptions:         travelOptions,
 			TransitLabel:          transitLabel,
 			TransitAdvice:         td.HowToRide,
 			WalkFromPrevMeters:    effWalkMeters,
@@ -787,6 +907,9 @@ func (s *Service) GenerateRoutePlan(ctx context.Context, req PlanRequest) RouteP
 		City:           req.City,
 		Intensity:      meta.ID,
 		IntensityLabel: meta.Label,
+		TravelMode:     prefTravelMode,
+		DepartureDate:  req.DepartureDate,
+		WeatherButler:  req.WeatherButler,
 		AIPowered:      aiPowered,
 		AIError:        aiErrPtr,
 		CreatedAt:      time.Now().UTC().Format(time.RFC3339),

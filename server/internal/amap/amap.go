@@ -1439,6 +1439,71 @@ func (c *Client) GetTransitSegment(ctx context.Context, fromLat, fromLng, toLat,
 	}
 }
 
+func (c *Client) GetDrivingSegment(ctx context.Context, fromLat, fromLng, toLat, toLng float64, amapKey string) DrivingSegment {
+	straight := HaversineMeters(fromLat, fromLng, toLat, toLng)
+	estDist := int(math.Round(float64(straight) * 1.28))
+	if estDist < 200 {
+		estDist = 200
+	}
+	estMin := int(math.Max(4, math.Round(float64(estDist)/520.0)+3))
+	fallback := DrivingSegment{
+		DistanceMeters:  estDist,
+		DurationMinutes: estMin,
+		TollYuan:        0,
+		Source:          "haversine",
+	}
+	if strings.TrimSpace(amapKey) == "" {
+		return fallback
+	}
+	q := url.Values{
+		"key":         {strings.TrimSpace(amapKey)},
+		"origin":      {fmt.Sprintf("%.6f,%.6f", fromLng, fromLat)},
+		"destination": {fmt.Sprintf("%.6f,%.6f", toLng, toLat)},
+		"strategy":    {"0"},
+	}
+	dCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(dCtx, http.MethodGet, amapBase+"/direction/driving?"+q.Encode(), nil)
+	if err != nil {
+		return fallback
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fallback
+	}
+	defer resp.Body.Close()
+	var parsed struct {
+		Status FlexString `json:"status"`
+		Route  struct {
+			Paths []struct {
+				Distance FlexString `json:"distance"`
+				Duration FlexString `json:"duration"`
+				Tolls    FlexString `json:"tolls"`
+			} `json:"paths"`
+		} `json:"route"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		return fallback
+	}
+	if string(parsed.Status) != "1" || len(parsed.Route.Paths) == 0 {
+		return fallback
+	}
+	p0 := parsed.Route.Paths[0]
+	dist, _ := strconv.Atoi(string(p0.Distance))
+	durSec, _ := strconv.Atoi(string(p0.Duration))
+	tolls, _ := strconv.Atoi(string(p0.Tolls))
+	if dist <= 0 {
+		return fallback
+	}
+	durMin := int(math.Max(3, math.Round(float64(durSec)/60.0)))
+	return DrivingSegment{
+		DistanceMeters:  dist,
+		DurationMinutes: durMin,
+		TollYuan:        tolls,
+		Source:          "amap",
+	}
+}
+
 func (c *Client) TestConnection(ctx context.Context, amapKey string) (bool, string) {
 	if strings.TrimSpace(amapKey) == "" {
 		return false, "尚未配置高德 Web 服务 Key"

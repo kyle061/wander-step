@@ -612,10 +612,11 @@ export async function performCloudUpload(
         loadLocalStrideCm(),
       ]);
 
+      // Steps and raw health step samples NEVER leave the device!
+      // Only sync strideCm scalar, visited footprints, saved plans, and active session status.
       const res = await uploadCloudSyncPayload({
         deviceId: local.deviceId,
         strideCm: local.strideProfile.strideCm || strideCm,
-        strideProfile: local.strideProfile,
         visitedSpots: local.visitedSpots,
         removedVisitedKeys: meta.removedVisitedKeys,
         savedPlans: local.savedPlans,

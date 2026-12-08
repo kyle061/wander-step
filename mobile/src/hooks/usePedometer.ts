@@ -3,66 +3,110 @@ import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Pedometer } from 'expo-sensors';
 
-const STORAGE_DAILY_KEY = '@wander_step:daily_steps_v2';
+const STORAGE_ACTIVE_ROUTE_STEPS = '@wander_step:active_route_steps_v1';
+const STORAGE_ROUTE_STEPS_MAP = '@wander_step:local_route_steps_map_v1';
 
-function getTodayDateStr() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+interface StoredActiveRouteSteps {
+  sessionKey: string;
+  planId: string;
+  accumulatedSteps: number;
+  updatedAt: string;
 }
 
-interface StoredDailySteps {
-  date: string;
-  savedHardwareSteps: number;
-  manualOffsetSteps: number;
+export async function loadLocalRouteStepsMap(): Promise<Record<string, number>> {
+  try {
+    const raw = await AsyncStorage.getItem(STORAGE_ROUTE_STEPS_MAP);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+async function saveLocalRouteStepsForPlan(planId: string, steps: number): Promise<void> {
+  if (!planId || steps <= 0) return;
+  try {
+    const map = await loadLocalRouteStepsMap();
+    map[planId] = Math.max(map[planId] || 0, Math.round(steps));
+    await AsyncStorage.setItem(STORAGE_ROUTE_STEPS_MAP, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
 }
 
 /**
- * WeChat / Apple Watch style daily step tracker:
- * - Resets cleanly at 00:00 local time each day (starts at 0, no fake preset numbers)
- * - Persists today's accumulated hardware steps across app restarts on Android & iOS
- * - Reads iOS CoreMotion historical steps since midnight directly when available
- * - On Android, requests ACTIVITY_RECOGNITION and accumulates live hardware step deltas
+ * Active-route-only, 100% local-device pedometer:
+ * - NEVER uploads step counts to any server.
+ * - Only activates hardware step counting while a route is explicitly started ("开启此路线").
+ * - Counts EVERY real step walked during the active route — including detours like going to
+ *   the restroom, grabbing coffee, or exploring side alleys.
+ * - Persists active route steps locally across app restarts, and saves local footprint steps
+ *   per planId.
  */
-export function usePedometer() {
+export function usePedometer(options?: {
+  isTracking?: boolean;
+  sessionKey?: string | null;
+  planId?: string | null;
+}) {
+  const isTracking = Boolean(options?.isTracking);
+  const sessionKey = options?.sessionKey || null;
+  const planId = options?.planId || null;
+
   const [sensorAvailable, setSensorAvailable] = useState<boolean>(false);
-  const [savedHardwareSteps, setSavedHardwareSteps] = useState<number>(0);
-  const [liveSessionSteps, setLiveSessionSteps] = useState<number>(0);
-  const [manualOffsetSteps, setManualOffsetSteps] = useState<number>(0);
-  const [statusText, setStatusText] = useState<string>('正在连接手机计步传感器...');
+  const [savedRouteSteps, setSavedRouteSteps] = useState<number>(0);
+  const [liveDeltaSteps, setLiveDeltaSteps] = useState<number>(0);
+  const [statusText, setStatusText] = useState<string>('开启路线后自动启用本地实时计步（不上传服务器）');
 
-  const savedRef = useRef(0);
-  const manualRef = useRef(0);
+  const baseStepsRef = useRef<number>(0);
+  const lastLiveDeltaRef = useRef<number>(0);
 
-  const persistToday = useCallback(async (hw: number, manual: number) => {
-    const payload: StoredDailySteps = {
-      date: getTodayDateStr(),
-      savedHardwareSteps: hw,
-      manualOffsetSteps: manual,
-    };
-    try {
-      await AsyncStorage.setItem(STORAGE_DAILY_KEY, JSON.stringify(payload));
-    } catch {
-      // ignore storage errors
-    }
-  }, []);
+  const persistActiveSteps = useCallback(
+    async (key: string, pid: string, total: number) => {
+      const safeTotal = Math.max(0, Math.round(total));
+      const payload: StoredActiveRouteSteps = {
+        sessionKey: key,
+        planId: pid,
+        accumulatedSteps: safeTotal,
+        updatedAt: new Date().toISOString(),
+      };
+      try {
+        await AsyncStorage.setItem(STORAGE_ACTIVE_ROUTE_STEPS, JSON.stringify(payload));
+      } catch {
+        // ignore
+      }
+      if (pid) {
+        saveLocalRouteStepsForPlan(pid, safeTotal).catch(() => {});
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     let subscription: { remove: () => void } | null = null;
     let active = true;
 
-    async function init() {
-      const today = getTodayDateStr();
+    // Only track steps when a route is actively started!
+    if (!isTracking || !sessionKey || !planId) {
+      baseStepsRef.current = 0;
+      lastLiveDeltaRef.current = 0;
+      setSavedRouteSteps(0);
+      setLiveDeltaSteps(0);
+      setStatusText('开启路线后自动启用本地实时计步（不上传服务器）');
+      return;
+    }
 
-      // 1. Restore today's accumulated steps from local storage (resets automatically on new day)
-      let restoredHw = 0;
-      let restoredManual = 0;
+    async function startRoutePedometer() {
+      // 1. Restore any previously accumulated steps for this exact active route session
+      let restored = 0;
       try {
-        const raw = await AsyncStorage.getItem(STORAGE_DAILY_KEY);
+        const raw = await AsyncStorage.getItem(STORAGE_ACTIVE_ROUTE_STEPS);
         if (raw) {
-          const parsed: StoredDailySteps = JSON.parse(raw);
-          if (parsed.date === today) {
-            restoredHw = Math.max(0, parsed.savedHardwareSteps || 0);
-            restoredManual = Math.max(0, parsed.manualOffsetSteps || 0);
+          const parsed: StoredActiveRouteSteps = JSON.parse(raw);
+          if (parsed.sessionKey === sessionKey) {
+            restored = Math.max(0, parsed.accumulatedSteps || 0);
           }
         }
       } catch {
@@ -70,14 +114,14 @@ export function usePedometer() {
       }
 
       if (!active) return;
-      savedRef.current = restoredHw;
-      manualRef.current = restoredManual;
-      setSavedHardwareSteps(restoredHw);
-      setManualOffsetSteps(restoredManual);
+      baseStepsRef.current = restored;
+      lastLiveDeltaRef.current = 0;
+      setSavedRouteSteps(restored);
+      setLiveDeltaSteps(0);
 
       if (Platform.OS === 'web') {
         setSensorAvailable(false);
-        setStatusText('Web 预览模式（真机自动对接微信运动 / Watch 级硬件计步器）');
+        setStatusText('Web 预览模式（真机开启路线后自动实时计步）');
         return;
       }
 
@@ -87,93 +131,59 @@ export function usePedometer() {
         setSensorAvailable(available);
 
         if (!available) {
-          setStatusText('当前设备未检测到硬件计步传感器，支持手动校准步数');
+          setStatusText('当前设备未检测到硬件计步传感器');
           return;
         }
 
-        // Request Android 10+ ACTIVITY_RECOGNITION / iOS Motion permission
         try {
           const perm = await Pedometer.requestPermissionsAsync();
           if (active && perm.status !== 'granted') {
-            setStatusText('未授予健身运动权限，请在系统设置开启以同步今日真实步数');
+            setStatusText('未授予健身运动权限，请在系统设置开启以实时记录路线步数');
             return;
           }
         } catch {
           // Older Android versions do not require runtime permission
         }
 
-        // iOS supports exact CoreMotion step count since 00:00 (same data source as Apple Watch / 微信运动)
-        if (Platform.OS === 'ios') {
-          try {
-            const end = new Date();
-            const start = new Date();
-            start.setHours(0, 0, 0, 0);
-            const past = await Pedometer.getStepCountAsync(start, end);
-            if (active && past?.steps >= 0) {
-              savedRef.current = past.steps;
-              setSavedHardwareSteps(past.steps);
-              persistToday(past.steps, manualRef.current);
-            }
-          } catch {
-            // fallback to watch
-          }
-        }
-
-        setStatusText(
-          Platform.OS === 'ios'
-            ? '已同步 iOS 健康 / 运动协处理器（与 Apple Watch / 微信运动同源）'
-            : '已连接 Android 硬件计步传感器（按自然日 00:00 自动累计）'
-        );
+        setStatusText('路线计步中（仅本地实时统计，含中途绕路/洗手间全部步数）');
 
         subscription = Pedometer.watchStepCount((result) => {
           if (!active) return;
-          const delta = Math.max(0, result.steps || 0);
-          setLiveSessionSteps(delta);
-          persistToday(savedRef.current + delta, manualRef.current);
+          const delta = Math.max(0, Math.round(result.steps || 0));
+          lastLiveDeltaRef.current = delta;
+          setLiveDeltaSteps(delta);
+          persistActiveSteps(sessionKey!, planId!, baseStepsRef.current + delta);
         });
       } catch {
         if (active) {
           setSensorAvailable(false);
-          setStatusText('计步传感器初始化受限，可手动校准或稍后重试');
+          setStatusText('计步传感器初始化受限，稍后重试');
         }
       }
     }
 
-    init();
+    startRoutePedometer();
 
     return () => {
       active = false;
       subscription?.remove();
+      if (sessionKey && planId) {
+        const finalTotal = baseStepsRef.current + lastLiveDeltaRef.current;
+        if (finalTotal > 0) {
+          persistActiveSteps(sessionKey, planId, finalTotal).catch(() => {});
+        }
+      }
     };
-  }, [persistToday]);
+  }, [isTracking, sessionKey, planId, persistActiveSteps]);
 
-  const addSimulatedSteps = useCallback(
-    (delta: number) => {
-      setManualOffsetSteps((prev) => {
-        const next = Math.max(0, prev + delta);
-        manualRef.current = next;
-        persistToday(savedRef.current + liveSessionSteps, next);
-        return next;
-      });
-    },
-    [liveSessionSteps, persistToday]
-  );
-
-  const resetSimulatedSteps = useCallback(() => {
-    manualRef.current = 0;
-    setManualOffsetSteps(0);
-    persistToday(savedRef.current + liveSessionSteps, 0);
-  }, [liveSessionSteps, persistToday]);
-
-  const currentSteps = savedHardwareSteps + liveSessionSteps + manualOffsetSteps;
-  const activeMinutes = Math.round(currentSteps / 100); // ~100 steps/min Watch standard brisk walk
+  const currentSteps = isTracking ? savedRouteSteps + liveDeltaSteps : 0;
+  const activeMinutes = Math.round(currentSteps / 100);
 
   return {
     sensorAvailable,
+    isTracking,
     currentSteps,
     activeMinutes,
     statusText,
-    addSimulatedSteps,
-    resetSimulatedSteps,
   };
 }

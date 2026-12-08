@@ -84,6 +84,13 @@ type WalkingSegment struct {
 	Source          string `json:"source"`
 }
 
+type DrivingSegment struct {
+	DistanceMeters  int    `json:"distanceMeters"`
+	DurationMinutes int    `json:"durationMinutes"`
+	TollYuan        int    `json:"tollYuan"`
+	Source          string `json:"source"`
+}
+
 type TransitLegDetail struct {
 	LineName      string `json:"lineName"`
 	Direction     string `json:"direction,omitempty"`

@@ -16,6 +16,7 @@ import (
 	"wander-step-server/internal/planner"
 	"wander-step-server/internal/releases"
 	"wander-step-server/internal/syncsvc"
+	"wander-step-server/internal/weather"
 )
 
 func main() {
@@ -48,6 +49,7 @@ func main() {
 	plannerSvc := planner.NewService(amapClient)
 	syncSvc := syncsvc.NewService(store, popSvc)
 	releaseSvc := releases.NewService(dataDir)
+	weatherSvc := weather.NewService()
 
 	srv := &handlers.Server{
 		Store:         store,
@@ -58,6 +60,7 @@ func main() {
 		Planner:       plannerSvc,
 		Sync:          syncSvc,
 		Releases:      releaseSvc,
+		Weather:       weatherSvc,
 		PublicDir:     publicDir,
 		AdminPassword: adminPassword,
 	}

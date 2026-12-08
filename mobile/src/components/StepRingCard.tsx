@@ -9,12 +9,23 @@ interface Props {
   strideCm: number;
   activeMinutes?: number;
   intensityLabel?: string;
+  isRouteActive?: boolean;
+  remainingLiveSteps?: number;
 }
 
-export function StepRingCard({ currentSteps, plannedSteps, strideCm, activeMinutes, intensityLabel }: Props) {
-  const effectiveGoal = plannedSteps > 0 ? plannedSteps : 10000; // WeChat / Apple Watch 10,000 daily goal fallback
-  const remainingSteps = Math.max(0, effectiveGoal - currentSteps);
-  const progress = Math.min(1, currentSteps / effectiveGoal);
+export function StepRingCard({
+  currentSteps,
+  plannedSteps,
+  strideCm,
+  activeMinutes,
+  intensityLabel,
+  isRouteActive = false,
+  remainingLiveSteps,
+}: Props) {
+  const effectiveGoal = plannedSteps > 0 ? plannedSteps : 10000;
+  const remainingSteps =
+    remainingLiveSteps !== undefined ? Math.max(0, remainingLiveSteps) : Math.max(0, effectiveGoal - currentSteps);
+  const progress = isRouteActive ? Math.min(1, currentSteps / Math.max(1, effectiveGoal)) : 0;
   const pct = Math.round(progress * 100);
   const remainingKm = ((remainingSteps * (strideCm / 100)) / 1000).toFixed(2);
   const walkedKm = ((currentSteps * (strideCm / 100)) / 1000).toFixed(2);
@@ -25,9 +36,11 @@ export function StepRingCard({ currentSteps, plannedSteps, strideCm, activeMinut
     <View style={styles.card}>
       <View style={styles.topRow}>
         <View>
-          <Text style={styles.kicker}>今日步数与行程估算</Text>
+          <Text style={styles.kicker}>
+            {isRouteActive ? '路线实时计步（仅本地统计，不上传服务器）' : '足迹计步 · 开启路线后自动开始'}
+          </Text>
           <Text style={styles.bigNumber}>
-            {currentSteps.toLocaleString()}
+            {isRouteActive ? currentSteps.toLocaleString() : '0'}
             <Text style={styles.unit}> 步</Text>
           </Text>
         </View>
@@ -40,14 +53,16 @@ export function StepRingCard({ currentSteps, plannedSteps, strideCm, activeMinut
       </View>
 
       <View style={styles.barTrack}>
-        <View style={[styles.barFill, { width: `${Math.max(4, pct)}%` }]} />
+        <View style={[styles.barFill, { width: `${isRouteActive ? Math.max(4, pct) : 0}%` }]} />
       </View>
 
       <View style={styles.progressRow}>
         <Text style={styles.progressText}>
-          {remainingSteps > 0
-            ? `${plannedSteps > 0 ? '当前路线' : '今日微信/Watch 10,000步目标'}还需约走 ${remainingSteps.toLocaleString()} 步（约 ${remainingKm} km）`
-            : '太棒了！今日步数目标已全部达成'}
+          {!isRouteActive
+            ? '在「规划」页点击「开启此路线」后开始实时计步，中途去洗手间等绕路步数均会真实计入。'
+            : remainingSteps > 0
+            ? `距剩余站点按实时定位还需约 ${remainingSteps.toLocaleString()} 步（约 ${remainingKm} km）`
+            : '太棒了！本条路线预计步数已全部达成'}
         </Text>
         <Text style={styles.pctText}>{pct}%</Text>
       </View>

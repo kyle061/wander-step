@@ -12,6 +12,8 @@ import {
   PoiSortMode,
   RoutePlan,
   StrideProfile,
+  TravelButlerReport,
+  TravelMode,
   VisitedSpot,
 } from '../types';
 
@@ -156,30 +158,36 @@ export async function reportPoiCompletion(poi: {
   });
 }
 
+export async function fetchWeatherButler(params: {
+  lat: number;
+  lng: number;
+  city?: string;
+  date?: string;
+  travelMode?: TravelMode;
+}): Promise<{ butler: TravelButlerReport }> {
+  const q = new URLSearchParams({
+    lat: String(params.lat),
+    lng: String(params.lng),
+  });
+  if (params.city && params.city.trim()) q.set('city', params.city.trim());
+  if (params.date && params.date.trim()) q.set('date', params.date.trim());
+  if (params.travelMode) q.set('travelMode', params.travelMode);
+  return apiFetch(`/api/weather-butler?${q.toString()}`);
+}
+
 export async function createRoutePlan(body: {
   lat: number;
   lng: number;
   city?: string;
   intensity: IntensityMode;
+  travelMode?: TravelMode;
+  departureDate?: string;
   selectedPoiIds: string[];
   userPreference?: string;
   strideCm: number;
   pois?: Poi[];
 }): Promise<{ plan: RoutePlan }> {
   return apiFetch('/api/plan', {
-    method: 'POST',
-    body: JSON.stringify(body),
-  });
-}
-
-export async function syncStepsToServer(body: {
-  deviceId: string;
-  currentSteps: number;
-  plannedSteps: number;
-  strideCm: number;
-  completedStopIds: string[];
-}) {
-  return apiFetch('/api/steps/sync', {
     method: 'POST',
     body: JSON.stringify(body),
   });

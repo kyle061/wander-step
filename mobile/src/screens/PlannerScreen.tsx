@@ -10,15 +10,35 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { ActiveRouteSession, IntensityMode, LocationInfo, Poi, RoutePlan, VisitedSpot } from '../types';
+import {
+  ActiveRouteSession,
+  IntensityMode,
+  LocationInfo,
+  Poi,
+  RoutePlan,
+  TravelButlerReport,
+  TravelMode,
+  VisitedSpot,
+} from '../types';
 import { theme } from '../theme';
 import { RouteMapCard, openAmapNavigation } from '../components/RouteMapCard';
 import { RouteProgressTrack } from '../components/RouteProgressTrack';
+import { TravelButlerCard } from '../components/TravelButlerCard';
 import { findVisitedSpotMatch, formatVisitDateShort } from '../services/cloudSyncService';
+import {
+  computeLiveDistanceAndSteps,
+  formatDistanceShort,
+  hasValidCoordinates,
+} from '../utils/distanceSteps';
 
 interface Props {
   location: LocationInfo;
+  strideCm: number;
   intensity: IntensityMode;
+  travelMode: TravelMode;
+  departureDate: string;
+  weatherButler: TravelButlerReport | null;
+  loadingButler: boolean;
   userPreference: string;
   selectedPoiCount: number;
   plan: RoutePlan | null;
@@ -32,6 +52,8 @@ interface Props {
   visitedSpots: VisitedSpot[];
   currentSteps: number;
   onChangeIntensity: (mode: IntensityMode) => void;
+  onChangeTravelMode: (mode: TravelMode) => void;
+  onChangeDepartureDate: (date: string) => void;
   onChangePreference: (val: string) => void;
   onGeneratePlan: () => void;
   onSelectSavedPlan: (plan: RoutePlan) => void;
@@ -41,6 +63,17 @@ interface Props {
   onToggleStopCompleted: (stopId: string) => void;
   onOpenDetail: (poi: Poi) => void;
 }
+
+const TRAVEL_MODE_OPTIONS: {
+  id: TravelMode;
+  label: string;
+  icon: keyof typeof Ionicons.glyphMap;
+}[] = [
+  { id: 'auto', label: '智能推荐', icon: 'sparkles-outline' },
+  { id: 'walk', label: '纯步行', icon: 'walk-outline' },
+  { id: 'transit', label: '地铁公交', icon: 'subway-outline' },
+  { id: 'drive', label: '开车自驾', icon: 'car-outline' },
+];
 
 const INTENSITY_OPTIONS: {
   id: IntensityMode;
@@ -81,7 +114,12 @@ const INTENSITY_OPTIONS: {
 
 export function PlannerScreen({
   location,
+  strideCm,
   intensity,
+  travelMode,
+  departureDate,
+  weatherButler,
+  loadingButler,
   userPreference,
   selectedPoiCount,
   plan,
@@ -95,6 +133,8 @@ export function PlannerScreen({
   visitedSpots,
   currentSteps,
   onChangeIntensity,
+  onChangeTravelMode,
+  onChangeDepartureDate,
   onChangePreference,
   onGeneratePlan,
   onSelectSavedPlan,
@@ -104,24 +144,76 @@ export function PlannerScreen({
   onToggleStopCompleted,
   onOpenDetail,
 }: Props) {
-  const remainingSteps = plan
-    ? Math.max(0, plan.metrics.totalEstimatedSteps - currentSteps)
-    : 0;
   const isThisPlanActive = Boolean(activeSession?.isActive && plan && activeSession.planId === plan.id);
   const autoCheckedSet = new Set(activeSession?.autoCheckedStopIds || []);
   const nextUncompletedStop = plan
     ? plan.stops.find((s) => !completedStopIds.includes(s.id)) || null
     : null;
-  const gpsOrigin = !location.isSimulated ? { lat: location.lat, lng: location.lng } : null;
+  const gpsOrigin = !location.isSimulated && hasValidCoordinates(location)
+    ? { lat: location.lat, lng: location.lng }
+    : null;
+
+  // Live GPS distance & steps to next stop
+  const liveToNext = nextUncompletedStop
+    ? computeLiveDistanceAndSteps(
+        hasValidCoordinates(location) ? location : null,
+        nextUncompletedStop,
+        strideCm,
+        distanceToNextMeters ?? nextUncompletedStop.walkFromPrevMeters
+      )
+    : null;
+
+  // Live remaining steps across all uncompleted stops from current GPS
+  const liveRemainingTotalSteps = plan
+    ? (() => {
+        const remaining = plan.stops.filter((s) => !completedStopIds.includes(s.id));
+        if (remaining.length === 0) return 0;
+        const firstSteps = (liveToNext?.walkSteps ?? remaining[0].walkFromPrevSteps) + remaining[0].venueExploreSteps;
+        const restSteps = remaining.slice(1).reduce((acc, s) => acc + s.segmentTotalSteps, 0);
+        return firstSteps + restSteps;
+      })()
+    : 0;
 
   return (
     <ScrollView style={styles.root} contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-      {/* Intensity Selector */}
+      {/* Travel Butler: Departure Date Picker + Weather + Outfit / Umbrella / Sunscreen */}
+      <TravelButlerCard
+        city={location.city}
+        selectedDate={departureDate}
+        onSelectDate={onChangeDepartureDate}
+        butler={weatherButler}
+        loading={loadingButler}
+      />
+
+      {/* Intensity & Travel Mode Selector */}
       <View style={styles.card}>
-        <Text style={styles.sectionTitle}>选择您的出行强度</Text>
+        <Text style={styles.sectionTitle}>选择出行方式与强度</Text>
         <Text style={styles.sectionSub}>
-          系统将结合高德步行距离与 AI 规划，按您偏好的节奏编排「必吃榜 + 景点」顺路行程。
+          支持步行、地铁公交、开车自驾多方案对比，结合实时定位自动换算距离与步数。
         </Text>
+
+        {/* Multi-Modal Travel Mode Selector */}
+        <View style={styles.travelModeRow}>
+          {TRAVEL_MODE_OPTIONS.map((opt) => {
+            const active = travelMode === opt.id;
+            return (
+              <Pressable
+                key={opt.id}
+                onPress={() => onChangeTravelMode(opt.id)}
+                style={[styles.travelModeChip, active && styles.travelModeChipActive]}
+              >
+                <Ionicons
+                  name={opt.icon}
+                  size={14}
+                  color={active ? '#fff' : theme.colors.inkSecondary}
+                />
+                <Text style={[styles.travelModeText, active && styles.travelModeTextActive]}>
+                  {opt.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
 
         <View style={styles.modeGrid}>
           {INTENSITY_OPTIONS.map((opt) => {
@@ -258,22 +350,39 @@ export function PlannerScreen({
 
             <View style={styles.metricsRow}>
               <View style={styles.metricItem}>
-                <Text style={styles.metricValue}>{plan.metrics.totalEstimatedSteps.toLocaleString()}</Text>
-                <Text style={styles.metricLabel}>预计总步数</Text>
+                <Text style={styles.metricValue}>
+                  {isThisPlanActive
+                    ? currentSteps.toLocaleString()
+                    : plan.metrics.totalEstimatedSteps.toLocaleString()}
+                </Text>
+                <Text style={styles.metricLabel}>
+                  {isThisPlanActive ? '本次已实走(含绕路)' : '预计总步数'}
+                </Text>
               </View>
               <View style={styles.metricDivider} />
               <View style={styles.metricItem}>
                 <Text style={[styles.metricValue, { color: theme.colors.accent }]}>
-                  {remainingSteps.toLocaleString()}
+                  {liveToNext ? liveToNext.walkSteps.toLocaleString() : liveRemainingTotalSteps.toLocaleString()}
                 </Text>
-                <Text style={styles.metricLabel}>当前还需约走</Text>
+                <Text style={styles.metricLabel}>
+                  {liveToNext ? `距下一站约(${formatDistanceShort(liveToNext.straightMeters)})` : '剩余路线步数'}
+                </Text>
               </View>
               <View style={styles.metricDivider} />
               <View style={styles.metricItem}>
-                <Text style={styles.metricValue}>{plan.metrics.totalWalkKm} km</Text>
-                <Text style={styles.metricLabel}>纯点间步行</Text>
+                <Text style={styles.metricValue}>{liveRemainingTotalSteps.toLocaleString()}</Text>
+                <Text style={styles.metricLabel}>剩余总步数</Text>
               </View>
             </View>
+
+            {isThisPlanActive ? (
+              <View style={styles.localStepHint}>
+                <Ionicons name="shield-checkmark-outline" size={13} color={theme.colors.spot} />
+                <Text style={styles.localStepHintText}>
+                  实时计步仅在手机本地运行，永不上传服务器；中途去洗手间等绕路步数都会真实计入本次足迹。
+                </Text>
+              </View>
+            ) : null}
 
             <View style={styles.adviceBox}>
               <Ionicons name="bulb-outline" size={15} color={theme.colors.accent} />
@@ -480,6 +589,60 @@ export function PlannerScreen({
                     <Text style={styles.highlightText}>✨ {stop.highlight}</Text>
                     <Text style={styles.tipText}>💡 {stop.tip}</Text>
 
+                    {/* Live GPS distance & steps from user's current position */}
+                    {hasValidCoordinates(location) ? (
+                      (() => {
+                        const liveStop = computeLiveDistanceAndSteps(location, stop, strideCm, stop.distanceMeters);
+                        return (
+                          <View style={styles.liveGpsStrip}>
+                            <Ionicons name="locate-outline" size={12} color={theme.colors.accent} />
+                            <Text style={styles.liveGpsText}>
+                              距你当前位置 {formatDistanceShort(liveStop.straightMeters)} · 步行约{' '}
+                              {liveStop.walkSteps.toLocaleString()} 步（{liveStop.walkMinutes} 分钟）
+                            </Text>
+                          </View>
+                        );
+                      })()
+                    ) : null}
+
+                    {/* Multi-Modal Travel Options Comparison (Walk / Subway / Drive) */}
+                    {stop.travelOptions && stop.travelOptions.length > 0 ? (
+                      <View style={styles.multiModalRow}>
+                        {stop.travelOptions.map((opt) => (
+                          <Pressable
+                            key={opt.mode}
+                            style={[styles.multiModalPill, opt.recommended && styles.multiModalPillRec]}
+                            onPress={(e) => {
+                              e.stopPropagation();
+                              openAmapNavigation(stop.lat, stop.lng, stop.name, opt.mode, gpsOrigin);
+                            }}
+                          >
+                            <Ionicons
+                              name={
+                                opt.mode === 'walk'
+                                  ? 'walk-outline'
+                                  : opt.mode === 'subway'
+                                  ? 'subway-outline'
+                                  : 'car-outline'
+                              }
+                              size={11}
+                              color={opt.recommended ? theme.colors.accent : theme.colors.inkSecondary}
+                            />
+                            <Text
+                              style={[
+                                styles.multiModalText,
+                                opt.recommended && styles.multiModalTextRec,
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {opt.label} {opt.durationMinutes}分
+                              {opt.mode === 'walk' ? `/${opt.walkSteps}步` : ''}
+                            </Text>
+                          </Pressable>
+                        ))}
+                      </View>
+                    ) : null}
+
                     <View style={styles.stopBottom}>
                       <Text style={styles.segSteps}>
                         本段约 {stop.segmentTotalSteps.toLocaleString()} 步 · 点击查看详情
@@ -493,7 +656,11 @@ export function PlannerScreen({
                       >
                         <Ionicons name="navigate-outline" size={13} color={theme.colors.accent} />
                         <Text style={styles.navLinkText}>
-                          {stop.needsSubway ? '高德地铁/打车' : '高德步行导航'}
+                          {stop.transitMode === 'taxi'
+                            ? '高德驾车导航'
+                            : stop.needsSubway
+                            ? '高德地铁导航'
+                            : '高德步行导航'}
                         </Text>
                       </Pressable>
                     </View>
@@ -529,6 +696,66 @@ const styles = StyleSheet.create({
   },
   sectionTitle: { fontSize: 17, fontWeight: '800', color: theme.colors.ink },
   sectionSub: { fontSize: 12.5, color: theme.colors.inkMuted, lineHeight: 18 },
+  travelModeRow: { flexDirection: 'row', gap: 7, flexWrap: 'wrap' },
+  travelModeChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: theme.radius.pill,
+    backgroundColor: theme.colors.bg,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  travelModeChipActive: {
+    backgroundColor: theme.colors.ink,
+    borderColor: theme.colors.ink,
+  },
+  travelModeText: { fontSize: 12, fontWeight: '700', color: theme.colors.inkSecondary },
+  travelModeTextActive: { color: '#fff' },
+  localStepHint: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: theme.colors.spotSoft,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: theme.radius.sm,
+  },
+  localStepHintText: { flex: 1, fontSize: 11, color: theme.colors.spot, lineHeight: 16 },
+  liveGpsStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#FFF7ED',
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  liveGpsText: { fontSize: 11.5, fontWeight: '700', color: theme.colors.accent },
+  multiModalRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  multiModalPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 8,
+    backgroundColor: theme.colors.bg,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  multiModalPillRec: {
+    backgroundColor: theme.colors.accentSoft,
+    borderColor: 'rgba(200,90,50,0.35)',
+  },
+  multiModalText: { fontSize: 10.5, fontWeight: '600', color: theme.colors.inkSecondary },
+  multiModalTextRec: { color: theme.colors.accent, fontWeight: '800' },
   modeGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   modeCard: {
     width: '48%',

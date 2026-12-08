@@ -18,6 +18,7 @@ import (
 	"wander-step-server/internal/planner"
 	"wander-step-server/internal/releases"
 	"wander-step-server/internal/syncsvc"
+	"wander-step-server/internal/weather"
 )
 
 type Server struct {
@@ -29,6 +30,7 @@ type Server struct {
 	Planner       *planner.Service
 	Sync          *syncsvc.Service
 	Releases      *releases.Service
+	Weather       *weather.Service
 	PublicDir     string
 	AdminPassword string
 }
@@ -73,6 +75,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/poi-detail", s.handlePoiDetail)
 	mux.HandleFunc("/api/poi/completion", s.handlePoiCompletion)
 	mux.HandleFunc("/api/plan", s.handlePlan)
+	mux.HandleFunc("/api/weather-butler", s.handleWeatherButler)
 	mux.HandleFunc("/api/sync/state", s.handleSyncState)
 	mux.HandleFunc("/api/sync/upload", s.handleSyncUpload)
 	mux.HandleFunc("/api/visits", s.handleVisits)
@@ -353,11 +356,36 @@ func (s *Server) handlePoiCompletion(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "popularity": pop})
 }
 
+func (s *Server) handleWeatherButler(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	lat, err1 := strconv.ParseFloat(q.Get("lat"), 64)
+	lng, err2 := strconv.ParseFloat(q.Get("lng"), 64)
+	if err1 != nil || err2 != nil || (lat == 0 && lng == 0) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "需要有效的经纬度 (lat, lng)"})
+		return
+	}
+	city := strings.TrimSpace(q.Get("city"))
+	dateStr := strings.TrimSpace(q.Get("date"))
+	travelMode := strings.TrimSpace(q.Get("travelMode"))
+	if s.Weather == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "天气管家服务未初始化"})
+		return
+	}
+	report, err := s.Weather.GetTravelButler(r.Context(), lat, lng, city, dateStr, travelMode)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "butler": report})
+}
+
 func (s *Server) handlePlan(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Lat            float64    `json:"lat"`
 		Lng            float64    `json:"lng"`
 		Intensity      string     `json:"intensity"`
+		TravelMode     string     `json:"travelMode"`
+		DepartureDate  string     `json:"departureDate"`
 		SelectedPoiIDs []string   `json:"selectedPoiIds"`
 		UserPreference string     `json:"userPreference"`
 		StrideCm       int        `json:"strideCm"`
@@ -399,12 +427,22 @@ func (s *Server) handlePlan(w http.ResponseWriter, r *http.Request) {
 		intensity = "balanced"
 	}
 
+	var butlerReport *weather.TravelButlerReport
+	if s.Weather != nil {
+		if rep, err := s.Weather.GetTravelButler(r.Context(), body.Lat, body.Lng, city, body.DepartureDate, body.TravelMode); err == nil {
+			butlerReport = rep
+		}
+	}
+
 	plan := s.Planner.GenerateRoutePlan(r.Context(), planner.PlanRequest{
 		OriginLat:      body.Lat,
 		OriginLng:      body.Lng,
 		City:           city,
 		Pois:           pois,
 		Intensity:      intensity,
+		TravelMode:     body.TravelMode,
+		DepartureDate:  body.DepartureDate,
+		WeatherButler:  butlerReport,
 		SelectedPoiIDs: body.SelectedPoiIDs,
 		UserPreference: body.UserPreference,
 		StrideCm:       stride,

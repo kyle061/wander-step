@@ -23,9 +23,11 @@ import {
   formatVisitDateShort,
   getVisitedSpotsInCity,
 } from '../services/cloudSyncService';
+import { formatDistanceShort, getPoiLiveMetrics } from '../utils/distanceSteps';
 
 interface Props {
   location: LocationInfo;
+  strideCm: number;
   permissionStatus: GpsPermissionState;
   canAskAgain: boolean;
   locating: boolean;
@@ -73,6 +75,7 @@ const QUICK_SEARCHES: { label: string; icon: keyof typeof Ionicons.glyphMap }[] 
 
 export function ExploreScreen({
   location,
+  strideCm,
   permissionStatus,
   canAskAgain,
   locating,
@@ -398,7 +401,7 @@ export function ExploreScreen({
               const isSelected = selectedPoiIds.includes(poi.id);
               const isFood = poi.category === 'food';
               const visited = visitedMatchMap.get(poi.id) || null;
-              const estWalkMin = Math.max(2, Math.round((poi.distanceMeters * 1.25) / 75));
+              const liveMetrics = getPoiLiveMetrics(location, poi, strideCm);
               const displayTags = (poi.tags || []).filter(Boolean).slice(0, 3);
 
               return (
@@ -512,10 +515,8 @@ export function ExploreScreen({
                       <View style={styles.distInfo}>
                         <Ionicons name="walk-outline" size={14} color={theme.colors.accent} />
                         <Text style={styles.distText}>
-                          {poi.distanceMeters >= 1000
-                            ? `${(poi.distanceMeters / 1000).toFixed(1)}km`
-                            : `${poi.distanceMeters}m`}{' '}
-                          · 约 {estWalkMin} 分钟
+                          {formatDistanceShort(liveMetrics.straightMeters)} · 约{' '}
+                          {liveMetrics.walkSteps.toLocaleString()} 步 · {liveMetrics.walkMinutes}分
                         </Text>
                       </View>
 

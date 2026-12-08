@@ -4,6 +4,54 @@ export type PoiSortMode = 'default' | 'rating' | 'popular';
 
 export type IntensityMode = 'high' | 'balanced' | 'relaxed' | 'foodie';
 
+export type TravelMode = 'auto' | 'walk' | 'transit' | 'drive';
+
+export interface TravelOption {
+  mode: 'walk' | 'subway' | 'taxi';
+  label: string;
+  durationMinutes: number;
+  distanceMeters: number;
+  walkSteps: number;
+  summary: string;
+  recommended?: boolean;
+}
+
+export interface DailyWeatherForecast {
+  date: string;
+  weekdayLabel: string;
+  daysAhead: number;
+  weatherCode: number;
+  condition: string;
+  icon: string;
+  tempMin: number;
+  tempMax: number;
+  apparentMin: number;
+  apparentMax: number;
+  rainProb: number;
+  rainMm: number;
+  uvIndexMax: number;
+  windSpeedKmh: number;
+}
+
+export interface TravelButlerReport {
+  city: string;
+  date: string;
+  weekdayLabel: string;
+  daysAhead: number;
+  source: string;
+  weather: DailyWeatherForecast;
+  weeklyPreview?: DailyWeatherForecast[];
+  needsUmbrella: boolean;
+  needsSunscreen: boolean;
+  uvLevel: string;
+  outfitAdvice: string;
+  umbrellaAdvice: string;
+  sunscreenAdvice: string;
+  travelModeAdvice: string;
+  butlerSummary: string;
+  packingChecklist: string[];
+}
+
 export interface PoiExternalLinks {
   xiaohongshuApp: string;
   xiaohongshuWeb: string;
@@ -102,6 +150,7 @@ export interface PlanStop extends Poi {
   needsSubway?: boolean;
   transitDistanceMeters?: number;
   transitDetail?: TransitDetail;
+  travelOptions?: TravelOption[];
   transitLabel?: string;
   transitAdvice?: string;
   walkFromPrevMeters: number;
@@ -121,6 +170,9 @@ export interface RoutePlan {
   city: string;
   intensity: IntensityMode;
   intensityLabel: string;
+  travelMode?: TravelMode;
+  departureDate?: string;
+  weatherButler?: TravelButlerReport | null;
   aiPowered: boolean;
   aiError?: string | null;
   createdAt: string;

@@ -17,14 +17,17 @@ import * as Location from 'expo-location';
 import { Pedometer } from 'expo-sensors';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import { ClientConfig, RoutePlan, VisitedSpot } from '../types';
+import { ClientConfig, LocationInfo, RoutePlan, VisitedSpot } from '../types';
 import { getServerUrl, setServerUrl } from '../services/api';
 import { formatVisitDateShort } from '../services/cloudSyncService';
+import { computeLiveDistanceAndSteps, formatDistanceShort, hasValidCoordinates } from '../utils/distanceSteps';
 import { StepRingCard } from '../components/StepRingCard';
 import { GlassSurface } from '../components/GlassSurface';
 import { theme } from '../theme';
 
 interface Props {
+  location: LocationInfo;
+  isRouteActive: boolean;
   currentSteps: number;
   strideCm: number;
   plan: RoutePlan | null;
@@ -58,6 +61,8 @@ function formatSyncTime(iso: string | null): string {
 }
 
 export function ProfileScreen({
+  location,
+  isRouteActive,
   currentSteps,
   strideCm,
   plan,
@@ -93,7 +98,14 @@ export function ProfileScreen({
 
   const plannedSteps = plan?.metrics.totalEstimatedSteps || 0;
   const remainingStops = (plan?.stops || []).filter((s) => !completedStopIds.includes(s.id));
-  const remainingStopsSteps = remainingStops.reduce((acc, s) => acc + s.segmentTotalSteps, 0);
+  const liveFirstRemaining =
+    remainingStops.length > 0 && hasValidCoordinates(location)
+      ? computeLiveDistanceAndSteps(location, remainingStops[0], strideCm, remainingStops[0].walkFromPrevMeters)
+      : null;
+  const remainingStopsSteps = remainingStops.length > 0
+    ? (liveFirstRemaining ? liveFirstRemaining.walkSteps + remainingStops[0].venueExploreSteps : remainingStops[0].segmentTotalSteps) +
+      remainingStops.slice(1).reduce((acc, s) => acc + s.segmentTotalSteps, 0)
+    : 0;
 
   const visitedCityCount = useMemo(
     () => new Set(visitedSpots.map((v) => v.city).filter(Boolean)).size,
@@ -233,8 +245,8 @@ export function ProfileScreen({
               <View style={[styles.tileIcon, { backgroundColor: theme.colors.accentSoft }]}>
                 <Ionicons name="footsteps-outline" size={16} color={theme.colors.accent} />
               </View>
-              <Text style={styles.tileVal}>{currentSteps.toLocaleString()}</Text>
-              <Text style={styles.tileLabel}>今日步数</Text>
+              <Text style={styles.tileVal}>{isRouteActive ? currentSteps.toLocaleString() : '待开启'}</Text>
+              <Text style={styles.tileLabel}>路线实走步数</Text>
             </View>
             <View style={styles.summaryTile}>
               <View style={[styles.tileIcon, { backgroundColor: theme.colors.spotSoft }]}>
@@ -254,8 +266,8 @@ export function ProfileScreen({
               <View style={[styles.tileIcon, { backgroundColor: theme.colors.blueSoft }]}>
                 <Ionicons name="walk-outline" size={16} color={theme.colors.blue} />
               </View>
-              <Text style={styles.tileVal}>{walkedKm}</Text>
-              <Text style={styles.tileLabel}>今日 km</Text>
+              <Text style={styles.tileVal}>{isRouteActive ? walkedKm : '0.0'}</Text>
+              <Text style={styles.tileLabel}>本次 km</Text>
             </View>
           </View>
         </LinearGradient>
@@ -299,6 +311,8 @@ export function ProfileScreen({
             plannedSteps={plannedSteps}
             strideCm={strideCm}
             intensityLabel={plan?.intensityLabel}
+            isRouteActive={isRouteActive}
+            remainingLiveSteps={remainingStopsSteps}
           />
 
           {/* Remaining Stops Breakdown (only shown when a plan exists) */}

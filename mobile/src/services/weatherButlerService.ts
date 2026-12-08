@@ -81,6 +81,7 @@ export async function fetchDirectOpenMeteoButler(params: {
     const q = new URLSearchParams({
       latitude: params.lat.toFixed(4),
       longitude: params.lng.toFixed(4),
+      current: 'weather_code,precipitation',
       daily:
         'weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,precipitation_sum,precipitation_probability_max,uv_index_max,wind_speed_10m_max',
       timezone: 'Asia/Shanghai',
@@ -89,17 +90,29 @@ export async function fetchDirectOpenMeteoButler(params: {
     const res = await fetch(`https://api.open-meteo.com/v1/forecast?${q.toString()}`);
     if (!res.ok) throw new Error(`天气接口请求失败 (${res.status})`);
     const json = await res.json();
+    const currentWeatherCode =
+      json?.current?.weather_code !== undefined ? Number(json.current.weather_code) : null;
+    const currentPrecip =
+      json?.current?.precipitation !== undefined ? Number(json.current.precipitation) : null;
     const daily = json?.daily || {};
     const times: string[] = Array.isArray(daily.time) ? daily.time : [];
     const now = new Date();
     const todayBase = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
 
     days = times.map((dStr, i) => {
-      const code = Number(daily.weather_code?.[i] ?? 2);
-      const mapped = mapWmoCode(code);
       const [y, m, dayNum] = dStr.split('-').map(Number);
       const ts = new Date(y, (m || 1) - 1, dayNum || 1).getTime();
       const daysAhead = Math.round((ts - todayBase) / 86400000);
+      // For today, reflect real-time current weather_code so rain effects stop as soon as rain stops!
+      const code =
+        daysAhead === 0 && currentWeatherCode !== null
+          ? currentWeatherCode
+          : Number(daily.weather_code?.[i] ?? 2);
+      const mapped = mapWmoCode(code);
+      const rainMmVal =
+        daysAhead === 0 && currentPrecip !== null
+          ? Math.round(currentPrecip * 10) / 10
+          : Math.round(Number(daily.precipitation_sum?.[i] ?? 0) * 10) / 10;
       return {
         date: dStr,
         weekdayLabel: formatWeekdayLabel(dStr, daysAhead),
@@ -112,7 +125,7 @@ export async function fetchDirectOpenMeteoButler(params: {
         apparentMin: Math.round(Number(daily.apparent_temperature_min?.[i] ?? 10) * 10) / 10,
         apparentMax: Math.round(Number(daily.apparent_temperature_max?.[i] ?? 18) * 10) / 10,
         rainProb: Math.round(Number(daily.precipitation_probability_max?.[i] ?? 0)),
-        rainMm: Math.round(Number(daily.precipitation_sum?.[i] ?? 0) * 10) / 10,
+        rainMm: rainMmVal,
         uvIndexMax: Math.round(Number(daily.uv_index_max?.[i] ?? 3) * 10) / 10,
         windSpeedKmh: Math.round(Number(daily.wind_speed_10m_max?.[i] ?? 10) * 10) / 10,
       };

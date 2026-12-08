@@ -115,7 +115,7 @@ func (s *Service) GetTravelButler(ctx context.Context, lat, lng float64, city, t
 func (s *Service) fetchForecastDays(ctx context.Context, lat, lng float64) ([]DailyForecast, string, error) {
 	cacheKey := fmt.Sprintf("%.2f,%.2f", lat, lng)
 	s.mu.RLock()
-	if entry, ok := s.cache[cacheKey]; ok && time.Since(entry.fetchedAt) < 30*time.Minute {
+	if entry, ok := s.cache[cacheKey]; ok && time.Since(entry.fetchedAt) < 10*time.Minute {
 		s.mu.RUnlock()
 		return entry.days, "open-meteo", nil
 	}
@@ -124,6 +124,7 @@ func (s *Service) fetchForecastDays(ctx context.Context, lat, lng float64) ([]Da
 	q := url.Values{
 		"latitude":      {fmt.Sprintf("%.4f", lat)},
 		"longitude":     {fmt.Sprintf("%.4f", lng)},
+		"current":       {"weather_code,precipitation"},
 		"daily":         {"weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,precipitation_sum,precipitation_probability_max,uv_index_max,wind_speed_10m_max"},
 		"timezone":      {"Asia/Shanghai"},
 		"forecast_days": {"16"},
@@ -143,6 +144,10 @@ func (s *Service) fetchForecastDays(ctx context.Context, lat, lng float64) ([]Da
 	}
 
 	var raw struct {
+		Current *struct {
+			WeatherCode   *int     `json:"weather_code"`
+			Precipitation *float64 `json:"precipitation"`
+		} `json:"current"`
 		Daily struct {
 			Time             []string  `json:"time"`
 			WeatherCode      []int     `json:"weather_code"`
@@ -166,13 +171,22 @@ func (s *Service) fetchForecastDays(ctx context.Context, lat, lng float64) ([]Da
 
 	days := make([]DailyForecast, 0, len(raw.Daily.Time))
 	for i, dStr := range raw.Daily.Time {
-		code := intAt(raw.Daily.WeatherCode, i)
-		cond, icon := mapWmoCode(code)
 		parsed, err := time.ParseInLocation("2006-01-02", dStr, loc)
 		daysAhead := i
 		if err == nil {
 			daysAhead = int(math.Round(parsed.Sub(todayStart).Hours() / 24.0))
 		}
+		code := intAt(raw.Daily.WeatherCode, i)
+		rainMm := floatAt(raw.Daily.PrecipitationSum, i)
+		if daysAhead == 0 && raw.Current != nil {
+			if raw.Current.WeatherCode != nil {
+				code = *raw.Current.WeatherCode
+			}
+			if raw.Current.Precipitation != nil {
+				rainMm = *raw.Current.Precipitation
+			}
+		}
+		cond, icon := mapWmoCode(code)
 		days = append(days, DailyForecast{
 			Date:         dStr,
 			WeekdayLabel: formatWeekdayLabel(parsed, daysAhead),
@@ -185,7 +199,7 @@ func (s *Service) fetchForecastDays(ctx context.Context, lat, lng float64) ([]Da
 			ApparentMin:  round1(floatAt(raw.Daily.ApparentMin, i)),
 			ApparentMax:  round1(floatAt(raw.Daily.ApparentMax, i)),
 			RainProb:     intAt(raw.Daily.RainProbMax, i),
-			RainMm:       round1(floatAt(raw.Daily.PrecipitationSum, i)),
+			RainMm:       round1(rainMm),
 			UVIndexMax:   round1(floatAt(raw.Daily.UVIndexMax, i)),
 			WindSpeedKmh: round1(floatAt(raw.Daily.WindSpeedMax, i)),
 		})

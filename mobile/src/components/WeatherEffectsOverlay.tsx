@@ -27,7 +27,7 @@ function classifyWeatherEffect(weather: DailyWeatherForecast | null): WeatherEff
   const rainMm = Number(weather.rainMm ?? 0);
   const tempMin = Number(weather.tempMin ?? 15);
 
-  // Sleet / Freezing rain (雨夹雪 / 冻雨): WMO 56, 57, 66, 67, or rain near freezing
+  // Only show effects on real rain / snow / sleet weather (stops immediately when rain stops!)
   if (code === 56 || code === 57 || code === 66 || code === 67) {
     return 'sleet';
   }
@@ -40,7 +40,7 @@ function classifyWeatherEffect(weather: DailyWeatherForecast | null): WeatherEff
   if (isSnowCode) {
     return code === 75 || code === 86 ? 'snow_heavy' : 'snow_light';
   }
-  if (isRainCode || rainMm >= 0.8) {
+  if (isRainCode) {
     if (code === 65 || code === 82 || code >= 95 || rainMm >= 15) {
       return 'rain_heavy';
     }
@@ -144,21 +144,35 @@ const ParticleItem = React.memo(function ParticleItem({
   const progress = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
+    let stopped = false;
+    let loop: Animated.CompositeAnimation | null = null;
     progress.setValue(0);
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.delay(spec.delayMs),
-        Animated.timing(progress, {
-          toValue: 1,
-          duration: spec.durationMs,
-          easing: Easing.linear,
-          useNativeDriver: true,
-        }),
-      ])
-    );
-    loop.start();
+
+    // One-shot initial stagger, then continuous zero-pause 0 -> 1 -> 0 loop forever!
+    const timer = setTimeout(() => {
+      if (stopped) return;
+      loop = Animated.loop(
+        Animated.sequence([
+          Animated.timing(progress, {
+            toValue: 1,
+            duration: spec.durationMs,
+            easing: Easing.linear,
+            useNativeDriver: true,
+          }),
+          Animated.timing(progress, {
+            toValue: 0,
+            duration: 0,
+            useNativeDriver: true,
+          }),
+        ])
+      );
+      loop.start();
+    }, spec.delayMs);
+
     return () => {
-      loop.stop();
+      stopped = true;
+      clearTimeout(timer);
+      loop?.stop();
     };
   }, [progress, spec.delayMs, spec.durationMs]);
 

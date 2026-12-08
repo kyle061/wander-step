@@ -18,11 +18,14 @@ import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
+import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -49,6 +52,7 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
   ReactContextBaseJavaModule(reactContext) {
 
   private val mainHandler = Handler(Looper.getMainLooper())
+  private var overlayContext: Context? = null
   private var windowManager: WindowManager? = null
   private var capsuleView: DynamicIslandCapsuleView? = null
   private var layoutParams: WindowManager.LayoutParams? = null
@@ -149,29 +153,59 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
       y = dp(7f)
     }
 
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      params.fitInsetsTypes = 0
+      params.layoutInDisplayCutoutMode =
+        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
       params.layoutInDisplayCutoutMode =
         WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
     }
     return params
   }
 
+  private fun getOrCreateOverlayContext(): Context {
+    overlayContext?.let { return it }
+    val appCtx = reactContext.applicationContext
+    val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      try {
+        val dm = appCtx.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        val display = dm.getDisplay(Display.DEFAULT_DISPLAY)
+        if (display != null) {
+          appCtx.createWindowContext(display, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
+        } else {
+          appCtx
+        }
+      } catch (t: Throwable) {
+        Log.w("WanderStepCapsule", "createWindowContext fallback: \${t.message}")
+        appCtx
+      }
+    } else {
+      appCtx
+    }
+    overlayContext = resolved
+    return resolved
+  }
+
   private fun ensureOverlayAttached() {
-    val wm = windowManager ?: (reactContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager).also {
+    val ctx = getOrCreateOverlayContext()
+    val wm = windowManager ?: (ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager).also {
       windowManager = it
     }
     if (capsuleView == null) {
-      val view = DynamicIslandCapsuleView(reactContext)
+      val view = DynamicIslandCapsuleView(ctx)
       val params = buildLayoutParams(isExpanded)
       wm.addView(view, params)
       capsuleView = view
       layoutParams = params
+      Log.i("WanderStepCapsule", "Dynamic Island overlay attached successfully (w=\${params.width}, h=\${params.height}, y=\${params.y})")
     } else {
       val params = buildLayoutParams(isExpanded)
       layoutParams = params
       try {
         wm.updateViewLayout(capsuleView, params)
-      } catch (_: Throwable) {
+      } catch (t: Throwable) {
+        Log.e("WanderStepCapsule", "updateViewLayout failed: \${t.message}", t)
       }
       capsuleView?.invalidate()
     }
@@ -233,7 +267,8 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
             mainHandler.removeCallbacks(animRunnable)
             mainHandler.post(animRunnable)
           }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+          Log.e("WanderStepCapsule", "Failed to attach Dynamic Island overlay: \${t.message}", t)
         }
       }
       promise.resolve(true)

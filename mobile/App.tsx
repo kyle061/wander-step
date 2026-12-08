@@ -446,6 +446,12 @@ function MainApp() {
             if (snap.activeSession?.isActive) {
               setActiveSession(snap.activeSession);
               setCompletedStopIds(snap.activeSession.completedStopIds || []);
+              refreshBackgroundLiveDisplay(
+                stepsRef.current,
+                hasValidCoordinates(locationRef.current)
+                  ? { lat: locationRef.current.lat, lng: locationRef.current.lng }
+                  : undefined
+              ).catch(() => {});
             }
           })
           .catch(() => {});

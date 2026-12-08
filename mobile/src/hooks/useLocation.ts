@@ -37,17 +37,18 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 export function useLocation() {
+  // ZERO hardcoded default coordinates/district: always wait for real-time phone GPS!
   const [location, setLocation] = useState<LocationInfo>({
-    lat: CITY_PRESETS[0].lat,
-    lng: CITY_PRESETS[0].lng,
-    city: CITY_PRESETS[0].city,
-    district: CITY_PRESETS[0].district,
-    address: '等待获取实时 GPS 定位...',
-    isSimulated: true,
+    lat: 0,
+    lng: 0,
+    city: '',
+    district: '',
+    address: '正在获取实时 GPS 定位...',
+    isSimulated: false,
   });
   const [permissionStatus, setPermissionStatus] = useState<GpsPermissionState>('checking');
   const [canAskAgain, setCanAskAgain] = useState<boolean>(true);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const openLocationSettings = useCallback(() => {
@@ -179,7 +180,8 @@ export function useLocation() {
     setLocation((prev) => ({
       ...prev,
       city: meta.city || prev.city,
-      district: meta.district || prev.district,
+      // Always accept fresh district from backend ReverseGeocode so switching districts (e.g. 萧山区) updates immediately!
+      district: meta.district !== undefined ? meta.district : prev.district,
       address: meta.address || prev.address,
     }));
   }, []);

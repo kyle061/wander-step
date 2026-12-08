@@ -8,316 +8,233 @@ const {
 
 const KOTLIN_MODULE_SOURCE = `package com.wanderstep.app
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.PixelFormat
 import android.graphics.RectF
-import android.graphics.drawable.Icon
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.net.Uri
 import android.os.Build
-import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.ReadableMap
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
 
 /**
- * Native Android Top Capsule / ColorOS Fluid Cloud / Android 16 Live Updates Module:
- * - Renders our animated Cyber Tech Traveler ("科技小人") directly onto the native
- *   Notification.ProgressStyle tracker icon + status-bar capsule small icon.
- * - Uses native Android 16 Live Updates (setRequestPromotedOngoing + setShortCriticalText + ProgressStyle)
- *   and ColorOS Fluid Cloud promotion extras instead of a plain notification-bar alert.
+ * True Native Android Top Dynamic Island / Fluid Cloud Capsule Overlay:
+ * - Renders directly at the top status-bar / front camera cutout using WindowManager
+ *   (TYPE_APPLICATION_OVERLAY + LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES).
+ * - Works on ALL Android / OnePlus ColorOS 14/15/16 devices with ZERO notification-bar clutter!
+ * - Smoothly animates our Cyber Tech Traveler ("科技小人") walking along the segmented neon track.
+ * - Tap capsule to expand/collapse; tap expanded card to jump straight back into WanderStep.
  */
 class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationContext) :
   ReactContextBaseJavaModule(reactContext) {
 
-  companion object {
-    private const val CHANNEL_ID = "wanderstep_live_capsule_v2"
-    private const val NOTIFICATION_ID = 42088
-    private const val ANIM_INTERVAL_MS = 1200L
-  }
-
   private val mainHandler = Handler(Looper.getMainLooper())
-  private var isCapsuleActive = false
-  private var animFrame = 0
+  private var windowManager: WindowManager? = null
+  private var capsuleView: DynamicIslandCapsuleView? = null
+  private var layoutParams: WindowManager.LayoutParams? = null
 
-  private var lastTitle = "步履寻味 · 行程中"
-  private var lastBody = ""
-  private var lastChipText = "行程中"
-  private var lastSubText = ""
-  private var lastCompleted = 0
-  private var lastTotal = 1
-  private var lastProgressRatio = 0.0
+  private var isActive = false
+  private var isExpanded = false
+  private var animTick = 0f
+  private var promptedOverlayOnce = false
+
+  private var titleText = "步履寻味 · 行程中"
+  private var bodyText = ""
+  private var chipText = "行程中"
+  private var subText = "0/1"
+  private var completedCount = 0
+  private var totalCount = 1
+  private var progressRatio = 0.0
 
   private val animRunnable = object : Runnable {
     override fun run() {
-      if (!isCapsuleActive) return
-      animFrame = (animFrame + 1) % 2
-      try {
-        postNativeCapsule(animFrame)
-      } catch (_: Throwable) {
-        // Ignore transient UI thread errors
-      }
-      mainHandler.postDelayed(this, ANIM_INTERVAL_MS)
+      if (!isActive || capsuleView == null) return
+      animTick += 0.22f
+      capsuleView?.invalidate()
+      mainHandler.postDelayed(this, 60L) // Smooth ~16fps animation with negligible battery usage
     }
   }
 
   override fun getName(): String = "WanderStepLiveCapsule"
 
-  private fun ensureChannel(nm: NotificationManager) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-      val existing = nm.getNotificationChannel(CHANNEL_ID)
-      if (existing == null) {
-        val channel = NotificationChannel(
-          CHANNEL_ID,
-          "行程实时胶囊（灵动岛 / 流体云）",
-          NotificationManager.IMPORTANCE_DEFAULT
+  private fun dp(v: Float): Int {
+    val density = reactContext.resources.displayMetrics.density
+    return (v * density + 0.5f).toInt()
+  }
+
+  private fun canDrawOverlay(): Boolean {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+      Settings.canDrawOverlays(reactContext)
+    } else {
+      true
+    }
+  }
+
+  private fun openOverlayPermissionSettings() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+      try {
+        val intent = Intent(
+          Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+          Uri.parse("package:" + reactContext.packageName)
         ).apply {
-          description = "在顶部状态栏胶囊与流体云实时展示科技小人进度与下一站信息"
-          setSound(null, null)
-          enableVibration(false)
-          setShowBadge(false)
-          lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        nm.createNotificationChannel(channel)
+        reactContext.startActivity(intent)
+      } catch (_: Throwable) {
       }
     }
   }
 
-  /**
-   * Programmatically draws the cute Cyber Tech Traveler ("科技小人") with 2 walking frames.
-   * When monochrome=true, draws a crisp white silhouette suitable for the top status-bar capsule icon.
-   */
-  private fun drawTechCharacterBitmap(sizePx: Int, frame: Int, monochrome: Boolean): Bitmap {
-    val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bmp)
-    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    val s = sizePx / 64f
-    val bobY = if (frame == 1) -2.2f * s else 0f
-
-    if (monochrome) {
-      paint.color = Color.WHITE
-      // Head / cyber helmet
-      canvas.drawRoundRect(RectF(18f * s, (8f + bobY / s) * s, 46f * s, (30f + bobY / s) * s), 10f * s, 10f * s, paint)
-      // Antenna dot
-      canvas.drawCircle(32f * s, (5f + bobY / s) * s, 3f * s, paint)
-      // Torso
-      canvas.drawRoundRect(RectF(20f * s, (32f + bobY / s) * s, 44f * s, (49f + bobY / s) * s), 6f * s, 6f * s, paint)
-      // Animated stepping legs
-      val leftLegX = if (frame == 0) 24f else 21f
-      val rightLegX = if (frame == 0) 36f else 39f
-      canvas.drawRoundRect(RectF(leftLegX * s, 48f * s, (leftLegX + 6f) * s, 60f * s), 3f * s, 3f * s, paint)
-      canvas.drawRoundRect(RectF(rightLegX * s, 48f * s, (rightLegX + 6f) * s, 58f * s), 3f * s, 3f * s, paint)
-      return bmp
+  private fun launchMainApp() {
+    try {
+      val launch = reactContext.packageManager.getLaunchIntentForPackage(reactContext.packageName)?.apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+      }
+      if (launch != null) {
+        reactContext.startActivity(launch)
+      }
+    } catch (_: Throwable) {
     }
-
-    // Full-color Cyber Tech Traveler ("科技小人") for native ProgressStyle tracker icon
-    // Subtle dark cyber aura circle
-    paint.color = Color.parseColor("#111827")
-    canvas.drawCircle(32f * s, 32f * s, 30f * s, paint)
-    paint.style = Paint.Style.STROKE
-    paint.strokeWidth = 2.4f * s
-    paint.color = Color.parseColor("#38BDF8")
-    canvas.drawCircle(32f * s, 32f * s, 28.5f * s, paint)
-    paint.style = Paint.Style.FILL
-
-    // Antenna
-    paint.color = Color.parseColor("#38BDF8")
-    canvas.drawCircle(32f * s, 9f * s + bobY, 3f * s, paint)
-
-    // Cyber helmet
-    paint.color = Color.parseColor("#E2E8F0")
-    canvas.drawRoundRect(RectF(18f * s, 12f * s + bobY, 46f * s, 32f * s + bobY), 10f * s, 10f * s, paint)
-
-    // Glowing cyan visor
-    paint.color = Color.parseColor("#0F172A")
-    canvas.drawRoundRect(RectF(21f * s, 16f * s + bobY, 43f * s, 27f * s + bobY), 5f * s, 5f * s, paint)
-    paint.color = Color.parseColor("#38BDF8")
-    canvas.drawCircle(27.5f * s, 21.5f * s + bobY, 2.3f * s, paint)
-    canvas.drawCircle(36.5f * s, 21.5f * s + bobY, 2.3f * s, paint)
-
-    // Explorer terracotta jacket + golden compass core
-    paint.color = Color.parseColor("#C85A32")
-    canvas.drawRoundRect(RectF(20f * s, 33f * s + bobY, 44f * s, 48f * s + bobY), 6f * s, 6f * s, paint)
-    paint.color = Color.parseColor("#FDE68A")
-    canvas.drawCircle(32f * s, 40.5f * s + bobY, 3.2f * s, paint)
-
-    // Animated stepping legs
-    paint.color = Color.parseColor("#38BDF8")
-    val lX = if (frame == 0) 23f else 20f
-    val rX = if (frame == 0) 35f else 38f
-    val lBot = if (frame == 0) 57f else 54f
-    val rBot = if (frame == 0) 54f else 57f
-    canvas.drawRoundRect(RectF(lX * s, 47f * s, (lX + 5.5f) * s, lBot * s), 2.8f * s, 2.8f * s, paint)
-    canvas.drawRoundRect(RectF(rX * s, 47f * s, (rX + 5.5f) * s, rBot * s), 2.8f * s, 2.8f * s, paint)
-
-    return bmp
   }
 
-  private fun postNativeCapsule(frame: Int) {
-    val nm = reactContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-    ensureChannel(nm)
-
-    val launchIntent = reactContext.packageManager.getLaunchIntentForPackage(reactContext.packageName)?.apply {
-      flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-    }
-    val pendingIntent = if (launchIntent != null) {
-      PendingIntent.getActivity(
-        reactContext,
-        0,
-        launchIntent,
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-      )
-    } else null
-
-    val safeTotal = maxOf(1, lastTotal)
-    val safeCompleted = minOf(maxOf(0, lastCompleted), safeTotal)
-    val progressMax = 1000
-    val progressNow = minOf(progressMax, maxOf(0, (lastProgressRatio * progressMax).toInt()))
-
-    val techCharSmall = drawTechCharacterBitmap(48, frame, true)
-    val techCharTracker = drawTechCharacterBitmap(96, frame, false)
-
-    val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-      Notification.Builder(reactContext, CHANNEL_ID)
+  private fun buildLayoutParams(expanded: Boolean): WindowManager.LayoutParams {
+    val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
     } else {
       @Suppress("DEPRECATION")
-      Notification.Builder(reactContext)
+      WindowManager.LayoutParams.TYPE_PHONE
     }
 
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-      builder.setSmallIcon(Icon.createWithBitmap(techCharSmall))
+    val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+      WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+      WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+
+    val screenWidth = reactContext.resources.displayMetrics.widthPixels
+    val widthPx = if (expanded) {
+      min(dp(344f), (screenWidth * 0.92f).toInt())
     } else {
-      builder.setSmallIcon(reactContext.applicationInfo.icon)
+      min(dp(236f), (screenWidth * 0.64f).toInt())
+    }
+    val heightPx = if (expanded) dp(126f) else dp(38f)
+
+    val params = WindowManager.LayoutParams(
+      widthPx,
+      heightPx,
+      type,
+      flags,
+      PixelFormat.TRANSLUCENT
+    ).apply {
+      gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+      x = 0
+      y = dp(7f)
     }
 
-    builder
-      .setContentTitle(lastTitle)
-      .setContentText(lastBody)
-      .setSubText(lastSubText.ifEmpty { "已打卡 $safeCompleted/$safeTotal" })
-      .setLargeIcon(techCharTracker)
-      .setOngoing(true)
-      .setOnlyAlertOnce(true)
-      .setAutoCancel(false)
-      .setCategory(Notification.CATEGORY_NAVIGATION)
-      .setVisibility(Notification.VISIBILITY_PUBLIC)
-      .setColor(0xFF0F172A.toInt())
-      .setColorized(true)
-      .setUsesChronometer(true)
-      .setProgress(progressMax, progressNow, false)
-
-    if (pendingIntent != null) {
-      builder.setContentIntent(pendingIntent)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      params.layoutInDisplayCutoutMode =
+        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
     }
+    return params
+  }
 
-    val extras = Bundle().apply {
-      putBoolean("android.requestPromotedOngoing", true)
-      putString("android.shortCriticalText", lastChipText.take(18))
-      putString("android.substName", "步履寻味")
-      // ColorOS / OnePlus Fluid Cloud promotion hints
-      putBoolean("oplus.live_capsule", true)
-      putString("oplus.live_capsule_text", lastChipText.take(18))
+  private fun ensureOverlayAttached() {
+    val wm = windowManager ?: (reactContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager).also {
+      windowManager = it
     }
-    builder.addExtras(extras)
-
-    // Native Android 16 (API 36) / ColorOS 16 Live Updates: Notification.ProgressStyle + Tech Character Tracker Icon!
-    var appliedProgressStyle = false
-    try {
-      val dollar = '\$'
-      val progressStyleClass = Class.forName("android.app.Notification" + dollar + "ProgressStyle")
-      val segmentClass = Class.forName("android.app.Notification" + dollar + "ProgressStyle" + dollar + "Segment")
-      val pointClass = Class.forName("android.app.Notification" + dollar + "ProgressStyle" + dollar + "Point")
-
-      val ps = progressStyleClass.getDeclaredConstructor().newInstance()
-      progressStyleClass.getMethod("setStyledByProgress", Boolean::class.javaPrimitiveType).invoke(ps, true)
-      progressStyleClass.getMethod("setProgress", Int::class.javaPrimitiveType).invoke(ps, progressNow)
-
-      // Attach our animated 科技小人 directly as the moving ProgressTrackerIcon on the native capsule!
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-        val trackerIcon = Icon.createWithBitmap(techCharTracker)
-        progressStyleClass.getMethod("setProgressTrackerIcon", Icon::class.java).invoke(ps, trackerIcon)
+    if (capsuleView == null) {
+      val view = DynamicIslandCapsuleView(reactContext)
+      val params = buildLayoutParams(isExpanded)
+      wm.addView(view, params)
+      capsuleView = view
+      layoutParams = params
+    } else {
+      val params = buildLayoutParams(isExpanded)
+      layoutParams = params
+      try {
+        wm.updateViewLayout(capsuleView, params)
+      } catch (_: Throwable) {
       }
+      capsuleView?.invalidate()
+    }
+  }
 
-      // Build exact N cyber-tech colored segments for N planned destinations
-      val segWeight = maxOf(1, progressMax / safeTotal)
-      val addSegMethod = progressStyleClass.getMethod("addProgressSegment", segmentClass)
-      val addPtMethod = progressStyleClass.getMethod("addProgressPoint", pointClass)
-      val segColorMethod = segmentClass.getMethod("setColor", Int::class.javaPrimitiveType)
-      val ptColorMethod = pointClass.getMethod("setColor", Int::class.javaPrimitiveType)
-
-      for (i in 0 until safeTotal) {
-        val seg = segmentClass.getDeclaredConstructor(Int::class.javaPrimitiveType).newInstance(segWeight)
-        val segColor = when {
-          i < safeCompleted -> 0xFF22C55E.toInt() // Completed: neon emerald
-          i == safeCompleted -> 0xFF38BDF8.toInt() // Active: cyber cyan
-          else -> 0xFF334155.toInt() // Upcoming: dark slate
-        }
-        segColorMethod.invoke(seg, segColor)
-        addSegMethod.invoke(ps, seg)
-
-        val ptPos = minOf(progressMax, (i + 1) * segWeight)
-        val pt = pointClass.getDeclaredConstructor(Int::class.javaPrimitiveType).newInstance(ptPos)
-        ptColorMethod.invoke(pt, if (i < safeCompleted) 0xFF22C55E.toInt() else 0xFFC85A32.toInt())
-        addPtMethod.invoke(ps, pt)
+  private fun removeOverlay() {
+    val wm = windowManager
+    val view = capsuleView
+    if (wm != null && view != null) {
+      try {
+        wm.removeView(view)
+      } catch (_: Throwable) {
       }
-
-      builder.setStyle(ps as Notification.Style)
-      appliedProgressStyle = true
-    } catch (_: Throwable) {
-      // Device OS < Android 16 API 36; falls back cleanly to promoted ongoing capsule with tech-character icon
     }
+    capsuleView = null
+    layoutParams = null
+  }
 
-    if (!appliedProgressStyle) {
-      builder.setStyle(Notification.BigTextStyle().bigText(lastBody))
-    }
+  @ReactMethod
+  fun canDrawCapsule(promise: Promise) {
+    promise.resolve(canDrawOverlay())
+  }
 
-    // Native Android 16 Live Updates capsule promotion methods (reflection-safe across SDKs)
-    try {
-      builder.javaClass.getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
-        .invoke(builder, true)
-    } catch (_: Throwable) {
-    }
-    try {
-      builder.javaClass.getMethod("setShortCriticalText", String::class.java)
-        .invoke(builder, lastChipText.take(18))
-    } catch (_: Throwable) {
-    }
-
-    val notification = builder.build()
-    notification.flags = notification.flags or Notification.FLAG_ONGOING_EVENT or Notification.FLAG_NO_CLEAR
-    nm.notify(NOTIFICATION_ID, notification)
+  @ReactMethod
+  fun requestCapsulePermission(promise: Promise) {
+    openOverlayPermissionSettings()
+    promise.resolve(true)
   }
 
   @ReactMethod
   fun startOrUpdateCapsule(payload: ReadableMap, promise: Promise) {
     try {
-      lastTitle = if (payload.hasKey("title")) payload.getString("title") ?: "步履寻味 · 行程中" else "步履寻味 · 行程中"
-      lastBody = if (payload.hasKey("body")) payload.getString("body") ?: "" else ""
-      lastChipText = if (payload.hasKey("chipText")) payload.getString("chipText") ?: lastTitle else lastTitle
-      lastSubText = if (payload.hasKey("subText")) payload.getString("subText") ?: "" else ""
-      lastCompleted = if (payload.hasKey("completedCount")) payload.getInt("completedCount") else 0
-      lastTotal = if (payload.hasKey("totalCount")) payload.getInt("totalCount") else 1
-      lastProgressRatio = if (payload.hasKey("progressRatio")) {
-        payload.getDouble("progressRatio")
+      titleText = if (payload.hasKey("title")) payload.getString("title") ?: "步履寻味 · 行程中" else "步履寻味 · 行程中"
+      bodyText = if (payload.hasKey("body")) payload.getString("body") ?: "" else ""
+      chipText = if (payload.hasKey("chipText")) payload.getString("chipText") ?: titleText else titleText
+      subText = if (payload.hasKey("subText")) payload.getString("subText") ?: "" else ""
+      completedCount = if (payload.hasKey("completedCount")) payload.getInt("completedCount") else 0
+      totalCount = max(1, if (payload.hasKey("totalCount")) payload.getInt("totalCount") else 1)
+      progressRatio = if (payload.hasKey("progressRatio")) {
+        payload.getDouble("progressRatio").coerceIn(0.0, 1.0)
       } else {
-        lastCompleted.toDouble() / maxOf(1, lastTotal).toDouble()
+        completedCount.toDouble() / totalCount.toDouble()
       }
 
-      postNativeCapsule(animFrame)
+      if (!canDrawOverlay()) {
+        if (!promptedOverlayOnce) {
+          promptedOverlayOnce = true
+          openOverlayPermissionSettings()
+        }
+        promise.resolve(false)
+        return
+      }
 
-      if (!isCapsuleActive) {
-        isCapsuleActive = true
-        mainHandler.removeCallbacks(animRunnable)
-        mainHandler.postDelayed(animRunnable, ANIM_INTERVAL_MS)
+      mainHandler.post {
+        try {
+          ensureOverlayAttached()
+          if (!isActive) {
+            isActive = true
+            mainHandler.removeCallbacks(animRunnable)
+            mainHandler.post(animRunnable)
+          }
+        } catch (_: Throwable) {
+        }
       }
       promise.resolve(true)
     } catch (e: Exception) {
@@ -327,21 +244,213 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
 
   @ReactMethod
   fun stopCapsule(promise: Promise) {
-    try {
-      isCapsuleActive = false
-      mainHandler.removeCallbacks(animRunnable)
-      val nm = reactContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-      nm.cancel(NOTIFICATION_ID)
-      promise.resolve(true)
-    } catch (e: Exception) {
-      promise.reject("CAPSULE_STOP_ERROR", e.message, e)
+    isActive = false
+    isExpanded = false
+    mainHandler.removeCallbacks(animRunnable)
+    mainHandler.post {
+      removeOverlay()
     }
+    promise.resolve(true)
   }
 
   override fun invalidate() {
-    isCapsuleActive = false
+    isActive = false
     mainHandler.removeCallbacks(animRunnable)
+    mainHandler.post {
+      removeOverlay()
+    }
     super.invalidate()
+  }
+
+  private inner class DynamicIslandCapsuleView(ctx: Context) : View(ctx) {
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      style = Paint.Style.STROKE
+    }
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val charPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var downX = 0f
+    private var downY = 0f
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+      when (event.action) {
+        MotionEvent.ACTION_DOWN -> {
+          downX = event.x
+          downY = event.y
+          return true
+        }
+        MotionEvent.ACTION_UP -> {
+          val moved = abs(event.x - downX) + abs(event.y - downY)
+          if (moved < dp(14f)) {
+            if (!isExpanded) {
+              isExpanded = true
+              ensureOverlayAttached()
+            } else {
+              // Tap top-right close area to collapse; tap main body to open WanderStep app
+              if (event.x > width - dp(56f) && event.y < dp(40f)) {
+                isExpanded = false
+                ensureOverlayAttached()
+              } else {
+                isExpanded = false
+                ensureOverlayAttached()
+                launchMainApp()
+              }
+            }
+          }
+          return true
+        }
+      }
+      return super.onTouchEvent(event)
+    }
+
+    private fun drawTechCharacter(canvas: Canvas, cx: Float, cy: Float, size: Float) {
+      val s = size / 32f
+      val bob = sin(animTick.toDouble()).toFloat() * 1.8f * s
+      val stride = sin(animTick.toDouble()).toFloat() * 2.4f * s
+
+      // Glowing cyan halo
+      charPaint.color = Color.argb(46, 56, 189, 248)
+      canvas.drawCircle(cx, cy + bob, 14f * s, charPaint)
+
+      // Antenna
+      charPaint.color = Color.parseColor("#38BDF8")
+      canvas.drawCircle(cx, cy - 11.5f * s + bob, 1.8f * s, charPaint)
+
+      // Helmet
+      charPaint.color = Color.parseColor("#F1F5F9")
+      canvas.drawRoundRect(
+        RectF(cx - 7.5f * s, cy - 9.5f * s + bob, cx + 7.5f * s, cy + 0.5f * s + bob),
+        5f * s, 5f * s, charPaint
+      )
+
+      // Dark visor + glowing neon eyes
+      charPaint.color = Color.parseColor("#0F172A")
+      canvas.drawRoundRect(
+        RectF(cx - 5.8f * s, cy - 7.5f * s + bob, cx + 5.8f * s, cy - 1.5f * s + bob),
+        3f * s, 3f * s, charPaint
+      )
+      charPaint.color = Color.parseColor("#38BDF8")
+      canvas.drawCircle(cx - 2.3f * s, cy - 4.5f * s + bob, 1.3f * s, charPaint)
+      canvas.drawCircle(cx + 2.3f * s, cy - 4.5f * s + bob, 1.3f * s, charPaint)
+
+      // Explorer terracotta jacket + golden compass core
+      charPaint.color = Color.parseColor("#C85A32")
+      canvas.drawRoundRect(
+        RectF(cx - 6f * s, cy + 1f * s + bob, cx + 6f * s, cy + 9f * s + bob),
+        3f * s, 3f * s, charPaint
+      )
+      charPaint.color = Color.parseColor("#FDE68A")
+      canvas.drawCircle(cx, cy + 5f * s + bob, 1.8f * s, charPaint)
+
+      // Animated stepping legs
+      charPaint.color = Color.parseColor("#38BDF8")
+      canvas.drawRoundRect(
+        RectF(cx - 4.8f * s + stride * 0.5f, cy + 8.5f * s, cx - 1.4f * s + stride * 0.5f, cy + 14.5f * s - stride * 0.35f),
+        1.6f * s, 1.6f * s, charPaint
+      )
+      canvas.drawRoundRect(
+        RectF(cx + 1.4f * s - stride * 0.5f, cy + 8.5f * s, cx + 4.8f * s - stride * 0.5f, cy + 14.5f * s + stride * 0.35f),
+        1.6f * s, 1.6f * s, charPaint
+      )
+    }
+
+    override fun onDraw(canvas: Canvas) {
+      super.onDraw(canvas)
+      val w = width.toFloat()
+      val h = height.toFloat()
+      val d = resources.displayMetrics.density
+      val radius = if (isExpanded) 24f * d else h / 2f
+
+      // Pitch-black Dynamic Island pill background
+      val rect = RectF(1.5f * d, 1.5f * d, w - 1.5f * d, h - 1.5f * d)
+      bgPaint.color = Color.parseColor("#090D16")
+      canvas.drawRoundRect(rect, radius, radius, bgPaint)
+
+      // Subtle glowing cyber border
+      borderPaint.strokeWidth = 1.2f * d
+      borderPaint.shader = LinearGradient(
+        0f, 0f, w, h,
+        intArrayOf(Color.argb(170, 56, 189, 248), Color.argb(140, 200, 90, 50)),
+        null, Shader.TileMode.CLAMP
+      )
+      canvas.drawRoundRect(rect, radius, radius, borderPaint)
+
+      if (!isExpanded) {
+        // COMPACT TOP PILL MODE: Animated 科技小人 on left + live chip text on right + slim neon progress bar
+        drawTechCharacter(canvas, 22f * d, h * 0.48f, 24f * d)
+
+        textPaint.color = Color.WHITE
+        textPaint.textSize = 11.5f * d
+        textPaint.typeface = Typeface.DEFAULT_BOLD
+        val displayChip = if (chipText.length > 14) chipText.take(13) + "…" else chipText
+        canvas.drawText(displayChip, 42f * d, h * 0.54f, textPaint)
+
+        // Progress badge on far right
+        val pctTxt = "$completedCount/$totalCount"
+        textPaint.color = Color.parseColor("#38BDF8")
+        textPaint.textSize = 10.5f * d
+        val pctW = textPaint.measureText(pctTxt)
+        canvas.drawText(pctTxt, w - pctW - 14f * d, h * 0.54f, textPaint)
+
+        // Bottom neon progress rail
+        val barL = 42f * d
+        val barR = w - 14f * d
+        val barY = h - 7f * d
+        trackPaint.color = Color.argb(70, 148, 163, 184)
+        canvas.drawRoundRect(RectF(barL, barY, barR, barY + 2.5f * d), 2f * d, 2f * d, trackPaint)
+        val fillR = barL + (barR - barL) * progressRatio.toFloat().coerceIn(0.05f, 1f)
+        trackPaint.color = Color.parseColor("#38BDF8")
+        canvas.drawRoundRect(RectF(barL, barY, fillR, barY + 2.5f * d), 2f * d, 2f * d, trackPaint)
+      } else {
+        // EXPANDED DYNAMIC ISLAND CARD: Title + Subway/Walk Info + Full N-Segment Cyber Track with Walking 科技小人
+        textPaint.color = Color.WHITE
+        textPaint.textSize = 13.5f * d
+        textPaint.typeface = Typeface.DEFAULT_BOLD
+        val titleTrim = if (titleText.length > 20) titleText.take(19) + "…" else titleText
+        canvas.drawText(titleTrim, 16f * d, 26f * d, textPaint)
+
+        // Collapse button "收起"
+        textPaint.color = Color.parseColor("#94A3B8")
+        textPaint.textSize = 11f * d
+        textPaint.typeface = Typeface.DEFAULT
+        canvas.drawText("收起 ✕", w - 50f * d, 25f * d, textPaint)
+
+        // Subway / walking summary line
+        textPaint.color = Color.parseColor("#CBD5E1")
+        textPaint.textSize = 11.5f * d
+        val bodyTrim = if (bodyText.length > 28) bodyText.take(27) + "…" else bodyText
+        canvas.drawText(bodyTrim, 16f * d, 46f * d, textPaint)
+
+        // Full segmented cyber track (N segments for N destinations)
+        val trackL = 22f * d
+        val trackR = w - 22f * d
+        val trackY = 92f * d
+        val gap = 4f * d
+        val segCount = max(1, totalCount)
+        val segW = (trackR - trackL - gap * (segCount - 1)) / segCount
+
+        for (i in 0 until segCount) {
+          val sx = trackL + i * (segW + gap)
+          trackPaint.color = when {
+            i < completedCount -> Color.parseColor("#22C55E")
+            i == completedCount -> Color.parseColor("#38BDF8")
+            else -> Color.parseColor("#334155")
+          }
+          canvas.drawRoundRect(RectF(sx, trackY, sx + segW, trackY + 5f * d), 3f * d, 3f * d, trackPaint)
+        }
+
+        // Animated 科技小人 walking right above the progress track!
+        val charX = trackL + (trackR - trackL) * progressRatio.toFloat().coerceIn(0.05f, 0.95f)
+        drawTechCharacter(canvas, charX, trackY - 16f * d, 28f * d)
+
+        // Bottom hint
+        textPaint.color = Color.parseColor("#38BDF8")
+        textPaint.textSize = 10.5f * d
+        textPaint.typeface = Typeface.DEFAULT_BOLD
+        canvas.drawText("已打卡 $completedCount/$totalCount · 点击卡片返回步履寻味", 16f * d, h - 10f * d, textPaint)
+      }
+    }
   }
 }
 `;
@@ -363,14 +472,19 @@ class WanderStepLiveCapsulePackage : ReactPackage {
 `;
 
 module.exports = function withNativeLiveCapsule(config) {
-  // 1. Add Android 16 promoted ongoing live notification permission
+  // 1. Add SYSTEM_ALERT_WINDOW (true top Dynamic Island overlay over camera cutout) + POST_PROMOTED_NOTIFICATIONS
   config = withAndroidManifest(config, (cfg) => {
     const manifest = cfg.modResults.manifest;
     if (!manifest['uses-permission']) manifest['uses-permission'] = [];
-    const perm = 'android.permission.POST_PROMOTED_NOTIFICATIONS';
-    const exists = manifest['uses-permission'].some((p) => p.$ && p.$['android:name'] === perm);
-    if (!exists) {
-      manifest['uses-permission'].push({ $: { 'android:name': perm } });
+    const perms = [
+      'android.permission.SYSTEM_ALERT_WINDOW',
+      'android.permission.POST_PROMOTED_NOTIFICATIONS',
+    ];
+    for (const perm of perms) {
+      const exists = manifest['uses-permission'].some((p) => p.$ && p.$['android:name'] === perm);
+      if (!exists) {
+        manifest['uses-permission'].push({ $: { 'android:name': perm } });
+      }
     }
     return cfg;
   });

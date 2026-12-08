@@ -503,6 +503,9 @@ function MainApp() {
       append = false,
       overrideSort?: PoiSortMode
     ) => {
+      if (location.lat === 0 && location.lng === 0) {
+        return;
+      }
       if (append) {
         setLoadingMorePois(true);
       } else {
@@ -517,8 +520,8 @@ function MainApp() {
           lng: location.lng,
           keyword: kw,
           scope,
-          // When using real GPS without a resolved city yet, send empty city so backend ReverseGeocode resolves the true city!
-          city: location.isSimulated ? location.city : (location.city || ''),
+          // In real GPS mode, let backend ReverseGeocode resolve the exact current city & district (e.g. 萧山区)!
+          city: location.isSimulated ? location.city : (scope === 'city' ? location.city : ''),
           sort,
           page: targetPage,
           pageSize: 25,

@@ -794,14 +794,17 @@ func (c *Client) SearchPois(ctx context.Context, p SearchParams) SearchResult {
 	}
 
 	var geo GeoLocation
-	if p.City != "" && p.City != "当前位置" {
+	// In nearby mode, ALWAYS run ReverseGeocode so the exact real-time district (e.g. 萧山区) and street are returned!
+	if p.Scope == "city" && p.City != "" && p.City != "当前位置" {
 		geo = GeoLocation{Lat: p.Lat, Lng: p.Lng, City: p.City, Address: p.City, Source: "cached"}
 	} else {
 		geo = c.ReverseGeocode(ctx, p.Lat, p.Lng, p.AmapKey)
 	}
 	effectiveCity := p.City
-	if effectiveCity == "" || effectiveCity == "当前位置" {
-		effectiveCity = geo.City
+	if p.Scope == "nearby" || effectiveCity == "" || effectiveCity == "当前位置" {
+		if geo.City != "" && geo.City != "当前位置" {
+			effectiveCity = geo.City
+		}
 	}
 
 	kw := strings.TrimSpace(p.Keyword)

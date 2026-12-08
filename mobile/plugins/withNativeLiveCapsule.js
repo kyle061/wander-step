@@ -177,8 +177,8 @@ class WanderStepLiveCapsuleModule(private val reactContext: ReactApplicationCont
   ): Notification.Style? {
     if (Build.VERSION.SDK_INT < 36) return null
     return try {
-      val styleClass = Class.forName("android.app.Notification\$ProgressStyle")
-      val segmentClass = Class.forName("android.app.Notification\$ProgressStyle\$Segment")
+      val styleClass = Class.forName("android.app.Notification" + '$' + "ProgressStyle")
+      val segmentClass = Class.forName("android.app.Notification" + '$' + "ProgressStyle" + '$' + "Segment")
       val styleObj = styleClass.getDeclaredConstructor().newInstance()
 
       // setProgress(int)

@@ -185,7 +185,7 @@ export async function startOrUpdateLiveRouteDisplay(params: {
     }
   }
 
-  // 2. Native Android Top Capsule / Live Updates (Android 14-16 / ColorOS Fluid Cloud)
+  // 2. Native Android Top Capsule / Live Updates / ColorOS Fluid Cloud (with animated 科技小人 ProgressStyle!)
   const androidCapsule = getNativeAndroidCapsuleBridge();
   if (androidCapsule && androidCapsule.startOrUpdateCapsule) {
     try {
@@ -193,6 +193,18 @@ export async function startOrUpdateLiveRouteDisplay(params: {
       const chipText = nextStop
         ? `${shortLine ? `${shortLine} ` : ''}${distStr || nextStop.name}`.trim().slice(0, 18)
         : `完成 ${completedCount}/${totalCount}`;
+
+      // Compute smooth sub-segment progress ratio (0..1) so 科技小人 moves along the native capsule bar
+      let subProgress = 0;
+      if (nextStop && distanceToNextMeters !== null && distanceToNextMeters !== undefined) {
+        const legTotal = Math.max(300, nextStop.transitDistanceMeters || nextStop.walkFromPrevMeters || 1200);
+        subProgress = Math.max(0.1, Math.min(0.9, 1 - distanceToNextMeters / legTotal));
+      } else if (nextStop) {
+        subProgress = 0.2;
+      }
+      const progressRatio =
+        totalCount > 0 ? Math.min(1, (completedCount + (nextStop ? subProgress : 0)) / totalCount) : 0;
+
       await androidCapsule.startOrUpdateCapsule({
         title,
         body,
@@ -200,44 +212,11 @@ export async function startOrUpdateLiveRouteDisplay(params: {
         subText: `已打卡 ${completedCount}/${totalCount}`,
         completedCount,
         totalCount,
+        progressRatio,
       });
       return 'dynamic_island';
     } catch {
-      // fall through to expo-notifications fallback
-    }
-  }
-
-  // 3. Fallback: Persistent Ongoing Notification (Android / iOS)
-  if (Platform.OS !== 'web') {
-    try {
-      await initNotifications();
-      const perm = await Notifications.getPermissionsAsync();
-      if (perm.status === 'granted') {
-        await Notifications.scheduleNotificationAsync({
-          identifier: LIVE_NOTIFICATION_ID,
-          content: {
-            title,
-            subtitle: nextStop ? transitBrief : undefined,
-            body,
-            sticky: Platform.OS === 'android',
-            autoDismiss: false,
-            sound: false,
-            priority: Notifications.AndroidNotificationPriority.DEFAULT,
-            data: {
-              type: 'live_route_status',
-              planId: session.planId,
-              stopId: nextStop?.id || null,
-            },
-          },
-          trigger:
-            Platform.OS === 'android'
-              ? { channelId: CHANNEL_LIVE_ISLAND }
-              : null,
-        });
-        return 'ongoing_notification';
-      }
-    } catch {
-      // fallback to in-app floating card
+      // Do NOT dump a plain notification into the notification bar; fall back cleanly to in-app floating banner
     }
   }
 

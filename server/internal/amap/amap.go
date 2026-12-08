@@ -511,17 +511,8 @@ func (c *Client) fetchAmapAround(ctx context.Context, lat, lng float64, amapKey,
 }
 
 func (c *Client) fetchAmapText(ctx context.Context, city, amapKey, types, keywords string, originLat, originLng float64, category string, strideCm int, page, offset int) ([]Poi, int, error) {
-	kw := keywords
-	if kw == "" {
-		if category == "food" {
-			kw = "必吃榜 老字号 特色美食 餐厅"
-		} else {
-			kw = "风景名胜 热门景点 博物馆 公园 古镇"
-		}
-	}
 	q := url.Values{
 		"key":        {amapKey},
-		"keywords":   {kw},
 		"types":      {types},
 		"city":       {city},
 		"citylimit":  {"true"},
@@ -529,14 +520,51 @@ func (c *Client) fetchAmapText(ctx context.Context, city, amapKey, types, keywor
 		"page":       {strconv.Itoa(page)},
 		"extensions": {"all"},
 	}
+	// IMPORTANT: In AMap /v3/place/text, spaces in keywords act as logical AND.
+	// Only pass keywords when explicitly searching; otherwise rely on `types` so whole-city search returns all real attractions & restaurants!
+	if strings.TrimSpace(keywords) != "" {
+		q.Set("keywords", strings.TrimSpace(keywords))
+	}
 	if city == "" {
 		q.Set("citylimit", "false")
 	}
 	return c.fetchAmapPlace(ctx, "/place/text", q, originLat, originLng, category, strideCm, city)
 }
 
+// wgs84ToGcj02 converts standard phone GPS (WGS-84) to China AMap coordinates (GCJ-02)
+// so reverse geocoding and nearby search are accurate to the street instead of off by 300-700m.
+func wgs84ToGcj02(lat, lng float64) (float64, float64) {
+	if lng < 72.004 || lng > 137.8347 || lat < 0.8293 || lat > 55.8271 {
+		return lat, lng
+	}
+	const (
+		a  = 6378245.0
+		ee = 0.00669342162296594323
+	)
+	x := lng - 105.0
+	y := lat - 35.0
+	dLat := -100.0 + 2.0*x + 3.0*y + 0.2*y*y + 0.1*x*y + 0.2*math.Sqrt(math.Abs(x))
+	dLat += (20.0*math.Sin(6.0*x*math.Pi) + 20.0*math.Sin(2.0*x*math.Pi)) * 2.0 / 3.0
+	dLat += (20.0*math.Sin(y*math.Pi) + 40.0*math.Sin(y/3.0*math.Pi)) * 2.0 / 3.0
+	dLat += (160.0*math.Sin(y/12.0*math.Pi) + 320.0*math.Sin(y*math.Pi/30.0)) * 2.0 / 3.0
+
+	dLng := 300.0 + x + 2.0*y + 0.1*x*x + 0.1*x*y + 0.1*math.Sqrt(math.Abs(x))
+	dLng += (20.0*math.Sin(6.0*x*math.Pi) + 20.0*math.Sin(2.0*x*math.Pi)) * 2.0 / 3.0
+	dLng += (20.0*math.Sin(x*math.Pi) + 40.0*math.Sin(x/3.0*math.Pi)) * 2.0 / 3.0
+	dLng += (150.0*math.Sin(x/12.0*math.Pi) + 300.0*math.Sin(x/30.0*math.Pi)) * 2.0 / 3.0
+
+	radLat := lat / 180.0 * math.Pi
+	magic := math.Sin(radLat)
+	magic = 1.0 - ee*magic*magic
+	sqrtMagic := math.Sqrt(magic)
+	dLat = (dLat * 180.0) / ((a * (1.0 - ee)) / (magic * sqrtMagic) * math.Pi)
+	dLng = (dLng * 180.0) / (a / sqrtMagic * math.Cos(radLat) * math.Pi)
+	return lat + dLat, lng + dLng
+}
+
 func (c *Client) ReverseGeocode(ctx context.Context, lat, lng float64, amapKey string) GeoLocation {
-	gridKey := fmt.Sprintf("%t:%.2f,%.2f", amapKey != "", lat, lng)
+	gcjLat, gcjLng := wgs84ToGcj02(lat, lng)
+	gridKey := fmt.Sprintf("%t:%.2f,%.2f", amapKey != "", gcjLat, gcjLng)
 	c.geoMu.RLock()
 	if hit, ok := c.geoCache[gridKey]; ok && time.Since(hit.ts) < 30*time.Minute {
 		c.geoMu.RUnlock()
@@ -547,7 +575,7 @@ func (c *Client) ReverseGeocode(ctx context.Context, lat, lng float64, amapKey s
 	if amapKey != "" {
 		q := url.Values{
 			"key":        {amapKey},
-			"location":   {fmt.Sprintf("%.6f,%.6f", lng, lat)},
+			"location":   {fmt.Sprintf("%.6f,%.6f", gcjLng, gcjLat)},
 			"extensions": {"base"},
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, amapBase+"/geocode/regeo?"+q.Encode(), nil)
@@ -580,6 +608,46 @@ func (c *Client) ReverseGeocode(ctx context.Context, lat, lng float64, amapKey s
 						District: string(data.Regeocode.AddressComponent.District),
 						Address:  string(data.Regeocode.FormattedAddress),
 						Source:   "amap",
+					}
+					c.geoMu.Lock()
+					c.geoCache[gridKey] = cachedGeo{ts: time.Now(), val: val}
+					c.geoMu.Unlock()
+					return val
+				}
+			}
+		}
+	}
+
+	// OpenStreetMap Nominatim reverse-geocode fallback when AMap is unavailable
+	osmURL := fmt.Sprintf("https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=%.6f&lon=%.6f&accept-language=zh-CN", lat, lng)
+	rCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	if req, err := http.NewRequestWithContext(rCtx, http.MethodGet, osmURL, nil); err == nil {
+		req.Header.Set("User-Agent", "WanderStepApp/2.0")
+		if resp, err := c.httpClient.Do(req); err == nil {
+			defer resp.Body.Close()
+			var osmData struct {
+				DisplayName string `json:"display_name"`
+				Address     struct {
+					City         string `json:"city"`
+					Town         string `json:"town"`
+					County       string `json:"county"`
+					State        string `json:"state"`
+					Suburb       string `json:"suburb"`
+					District     string `json:"district"`
+					CityDistrict string `json:"city_district"`
+				} `json:"address"`
+			}
+			if json.NewDecoder(resp.Body).Decode(&osmData) == nil {
+				city := firstNonEmpty(osmData.Address.City, osmData.Address.Town, osmData.Address.County, osmData.Address.State)
+				if city != "" {
+					val := GeoLocation{
+						Lat:      lat,
+						Lng:      lng,
+						City:     city,
+						District: firstNonEmpty(osmData.Address.Suburb, osmData.Address.District, osmData.Address.CityDistrict),
+						Address:  firstNonEmpty(osmData.DisplayName, city),
+						Source:   "osm",
 					}
 					c.geoMu.Lock()
 					c.geoCache[gridKey] = cachedGeo{ts: time.Now(), val: val}
@@ -791,16 +859,18 @@ func (c *Client) SearchPois(ctx context.Context, p SearchParams) SearchResult {
 			)
 		}
 	} else if useText {
+		// Whole-city mode: pass empty keywords with exact AMap types so AMap returns ALL real 5A/4A scenic spots,
+		// parks, museums, and top-rated restaurants across the entire city (spaces in keywords act as AND and yield 0!)
 		jobs = append(jobs,
-			fetchJob{types: "050000", keywords: "必吃榜 老字号 美食", category: "food", page: amapPageA, useText: true},
-			fetchJob{types: "110100|110200|140100", keywords: "风景名胜 热门景点 博物馆 公园 古镇", category: "attraction", page: amapPageA, useText: true},
-			fetchJob{types: "050000", keywords: "必吃榜 老字号 美食", category: "food", page: amapPageB, useText: true},
-			fetchJob{types: "110100|110200|140100", keywords: "风景名胜 热门景点 博物馆 公园 古镇", category: "attraction", page: amapPageB, useText: true},
+			fetchJob{types: "110200|110100|140100", keywords: "", category: "attraction", page: amapPageA, useText: true},
+			fetchJob{types: "050000", keywords: "", category: "food", page: amapPageA, useText: true},
+			fetchJob{types: "110200|110100|140100", keywords: "", category: "attraction", page: amapPageB, useText: true},
+			fetchJob{types: "050000", keywords: "", category: "food", page: amapPageB, useText: true},
 		)
 	} else {
 		jobs = append(jobs,
-			fetchJob{types: "050000", keywords: "必吃|老字号|美食", category: "food", page: amapPageA, useText: false},
-			fetchJob{types: "110100|110200|140100", keywords: "风景名胜|公园|古镇|博物馆", category: "attraction", page: amapPageA, useText: false},
+			fetchJob{types: "110100|110200|140100", keywords: "", category: "attraction", page: amapPageA, useText: false},
+			fetchJob{types: "050000", keywords: "", category: "food", page: amapPageA, useText: false},
 		)
 	}
 

@@ -517,7 +517,8 @@ function MainApp() {
           lng: location.lng,
           keyword: kw,
           scope,
-          city: location.city,
+          // When using real GPS without a resolved city yet, send empty city so backend ReverseGeocode resolves the true city!
+          city: location.isSimulated ? location.city : (location.city || ''),
           sort,
           page: targetPage,
           pageSize: 25,

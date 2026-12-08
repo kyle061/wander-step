@@ -194,7 +194,6 @@ async function startBackgroundLocationUpdates(nextStop: PlanStop | null): Promis
       await Location.stopLocationUpdatesAsync(WANDER_STEP_ROUTE_TRACKING_TASK);
     }
 
-    const transitBrief = buildLiveTransitSummary(nextStop);
     await Location.startLocationUpdatesAsync(WANDER_STEP_ROUTE_TRACKING_TASK, {
       accuracy: Location.Accuracy.Balanced,
       timeInterval: 10000,
@@ -203,11 +202,6 @@ async function startBackgroundLocationUpdates(nextStop: PlanStop | null): Promis
       showsBackgroundLocationIndicator: true,
       pausesUpdatesAutomatically: false,
       activityType: Location.ActivityType.Fitness,
-      foregroundService: {
-        notificationTitle: nextStop ? `下一站：${nextStop.name}` : '步履寻味 · 行程已完成',
-        notificationBody: nextStop ? transitBrief : '所有站点已打卡完成',
-        notificationColor: '#C85A32',
-      },
     });
     return true;
   } catch {

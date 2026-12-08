@@ -85,24 +85,25 @@ export function useLocation() {
       let gotFix = false;
       try {
         const lastKnown = await Location.getLastKnownPositionAsync({
-          maxAge: 1000 * 60 * 10,
-          requiredAccuracy: 500,
+          maxAge: 1000 * 60 * 30,
+          requiredAccuracy: 1500,
         });
         if (lastKnown?.coords) {
           gotFix = true;
-          setLocation((prev) => ({
-            ...prev,
+          setLocation({
             lat: Number(lastKnown.coords.latitude.toFixed(6)),
             lng: Number(lastKnown.coords.longitude.toFixed(6)),
+            city: '',
+            district: '',
             address: `GPS ${lastKnown.coords.latitude.toFixed(4)}, ${lastKnown.coords.longitude.toFixed(4)}`,
             isSimulated: false,
-          }));
+          });
         }
       } catch {
         // continue to fresh fix
       }
 
-      // 4. Request fresh live GPS position with 8s timeout
+      // 4. Request fresh live GPS position (Balanced -> Low fallback indoors so OnePlus/ColorOS never stalls)
       try {
         const pos = await withTimeout(
           Location.getCurrentPositionAsync({
@@ -110,16 +111,34 @@ export function useLocation() {
           }),
           8000
         );
-        setLocation((prev) => ({
-          ...prev,
+        setLocation({
           lat: Number(pos.coords.latitude.toFixed(6)),
           lng: Number(pos.coords.longitude.toFixed(6)),
+          city: '',
+          district: '',
           address: `GPS ${pos.coords.latitude.toFixed(4)}, ${pos.coords.longitude.toFixed(4)}`,
           isSimulated: false,
-        }));
+        });
       } catch (freshErr: any) {
         if (!gotFix) {
-          setError(`室内 GPS 信号较弱（${freshErr?.message || '定位超时'}），请移步窗边重试或选择城市`);
+          try {
+            const lowPos = await withTimeout(
+              Location.getCurrentPositionAsync({
+                accuracy: Location.Accuracy.Low,
+              }),
+              5000
+            );
+            setLocation({
+              lat: Number(lowPos.coords.latitude.toFixed(6)),
+              lng: Number(lowPos.coords.longitude.toFixed(6)),
+              city: '',
+              district: '',
+              address: `GPS ${lowPos.coords.latitude.toFixed(4)}, ${lowPos.coords.longitude.toFixed(4)}`,
+              isSimulated: false,
+            });
+          } catch {
+            setError(`室内 GPS 信号较弱（${freshErr?.message || '定位超时'}），请移步窗边重试或选择城市`);
+          }
         }
       }
     } catch (err: any) {

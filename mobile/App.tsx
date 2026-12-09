@@ -979,6 +979,33 @@ function MainApp() {
     [plan, location.lat, location.lng, strideCm, syncMutatedPlan]
   );
 
+  const handleReorderStop = useCallback(
+    (fromIdx: number, toIdx: number) => {
+      if (!plan) return;
+      if (
+        fromIdx < 0 ||
+        toIdx < 0 ||
+        fromIdx >= plan.stops.length ||
+        toIdx >= plan.stops.length ||
+        fromIdx === toIdx
+      ) {
+        return;
+      }
+      const nextStops = [...plan.stops];
+      const [moved] = nextStops.splice(fromIdx, 1);
+      nextStops.splice(toIdx, 0, moved);
+      const nextPlan = rebuildPlanAfterMutation(
+        plan,
+        nextStops,
+        { lat: location.lat, lng: location.lng },
+        strideCm,
+        Math.min(fromIdx, toIdx)
+      );
+      syncMutatedPlan(nextPlan);
+    },
+    [plan, location.lat, location.lng, strideCm, syncMutatedPlan]
+  );
+
   const handleSelectStopTravelMode = useCallback(
     (stopId: string, mode: 'walk' | 'subway' | 'taxi') => {
       if (!plan) return;
@@ -1142,6 +1169,7 @@ function MainApp() {
             onReplaceStop={handleReplaceStop}
             onAddStop={handleAddStop}
             onMoveStop={handleMoveStop}
+            onReorderStop={handleReorderStop}
             onSelectStopTravelMode={handleSelectStopTravelMode}
           />
         )}

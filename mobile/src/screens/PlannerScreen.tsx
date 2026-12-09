@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   Image,
   Pressable,
   ScrollView,
@@ -22,11 +23,16 @@ import {
   VisitedSpot,
 } from '../types';
 import { theme } from '../theme';
-import { RouteMapCard, openAmapNavigation } from '../components/RouteMapCard';
+import {
+  RouteMapCard,
+  openAmapNavigation,
+  resolveFallbackLineColor,
+} from '../components/RouteMapCard';
 import { RouteProgressTrack } from '../components/RouteProgressTrack';
 import { TravelButlerCard } from '../components/TravelButlerCard';
 import { SwipeableStopRow } from '../components/SwipeableStopRow';
 import { StopPickerModal } from '../components/StopPickerModal';
+import { DragHandle } from '../components/DragHandle';
 import { findVisitedSpotMatch, formatVisitDateShort } from '../services/cloudSyncService';
 import {
   computeLiveDistanceAndSteps,
@@ -72,6 +78,7 @@ interface Props {
   onReplaceStop: (stopId: string, newPoi: Poi) => void;
   onAddStop: (newPoi: Poi) => void;
   onMoveStop: (stopId: string, direction: 'up' | 'down') => void;
+  onReorderStop: (fromIdx: number, toIdx: number) => void;
   onSelectStopTravelMode: (stopId: string, mode: 'walk' | 'subway' | 'taxi') => void;
 }
 
@@ -173,11 +180,46 @@ export function PlannerScreen({
   onReplaceStop,
   onAddStop,
   onMoveStop,
+  onReorderStop,
   onSelectStopTravelMode,
 }: Props) {
   const [pickerVisible, setPickerVisible] = useState(false);
   const [pickerMode, setPickerMode] = useState<'add' | 'replace'>('add');
   const [replaceTarget, setReplaceTarget] = useState<{ id: string; name: string } | null>(null);
+  const [dragState, setDragState] = useState<{ fromIdx: number; targetIdx: number } | null>(null);
+  const dragOffsetY = useRef(new Animated.Value(0)).current;
+  const itemHeightsRef = useRef<number[]>([]);
+
+  const computeDropTarget = (fromIdx: number, dy: number, total: number) => {
+    if (total <= 1) return fromIdx;
+    const heights = itemHeightsRef.current;
+    const avgH = 220;
+    let target = fromIdx;
+    if (dy > 0) {
+      let acc = 0;
+      for (let i = fromIdx + 1; i < total; i++) {
+        const h = heights[i] || avgH;
+        if (dy > acc + h * 0.45) {
+          target = i;
+          acc += h;
+        } else {
+          break;
+        }
+      }
+    } else if (dy < 0) {
+      let acc = 0;
+      for (let i = fromIdx - 1; i >= 0; i--) {
+        const h = heights[i] || avgH;
+        if (-dy > acc + h * 0.45) {
+          target = i;
+          acc += h;
+        } else {
+          break;
+        }
+      }
+    }
+    return target;
+  };
 
   const openAddModal = () => {
     setPickerMode('add');
@@ -221,7 +263,12 @@ export function PlannerScreen({
     : 0;
 
   return (
-    <ScrollView style={styles.root} contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+    <ScrollView
+      style={styles.root}
+      contentContainerStyle={styles.scroll}
+      showsVerticalScrollIndicator={false}
+      scrollEnabled={!dragState}
+    >
       {/* Travel Butler: Departure Date Picker + Weather + Outfit / Umbrella / Sunscreen */}
       <TravelButlerCard
         city={location.city}
@@ -542,9 +589,9 @@ export function PlannerScreen({
           {/* Timeline Stops */}
           <View style={styles.timeline}>
             <View style={styles.timelineHintRow}>
-              <Ionicons name="swap-horizontal-outline" size={13} color={theme.colors.inkMuted} />
+              <Ionicons name="swap-vertical-outline" size={13} color={theme.colors.inkMuted} />
               <Text style={styles.timelineHintText}>
-                左滑站点卡片可更换或删除，点击每段交通方案可切换查看单独路线与实时路况
+                按住右侧 ≡ 可拖拽排序 · 左滑站点更换/删除 · 点击交通方案切换路线与轨迹
               </Text>
             </View>
 
@@ -559,6 +606,21 @@ export function PlannerScreen({
                 stop.travelOptions?.find((o) => o.mode === activeMode) ||
                 stop.travelOptions?.[0];
 
+              const firstLeg = stop.transitDetail?.legs?.[0];
+              const primaryTransitColor = firstLeg
+                ? firstLeg.lineColor || resolveFallbackLineColor(firstLeg.lineName, firstLeg.isMetro)
+                : theme.colors.blue;
+
+              const isDraggingThis = dragState?.fromIdx === stopIdx;
+              const showDropAbove =
+                dragState !== null &&
+                dragState.targetIdx === stopIdx &&
+                dragState.fromIdx > stopIdx;
+              const showDropBelow =
+                dragState !== null &&
+                dragState.targetIdx === stopIdx &&
+                dragState.fromIdx < stopIdx;
+
               const trafficStatus = activeOpt?.trafficStatus || '';
               const trafficStyle =
                 trafficStatus === '严重拥堵' || trafficStatus === '拥堵'
@@ -568,13 +630,31 @@ export function PlannerScreen({
                   : { bg: '#DCFCE7', border: '#86EFAC', text: '#15803D', dot: '#16A34A' };
 
               return (
-                <View key={stop.id} style={styles.stopBlock}>
+                <Animated.View
+                  key={stop.id}
+                  onLayout={(e) => {
+                    itemHeightsRef.current[stopIdx] = e.nativeEvent.layout.height;
+                  }}
+                  style={[
+                    styles.stopBlock,
+                    isDraggingThis && styles.stopBlockDragging,
+                    isDraggingThis && {
+                      transform: [{ translateY: dragOffsetY }, { scale: 1.02 }],
+                    },
+                  ]}
+                >
+                  {showDropAbove ? (
+                    <View style={styles.dropIndicator}>
+                      <Text style={styles.dropIndicatorText}>松手放到第 {stopIdx + 1} 站</Text>
+                    </View>
+                  ) : null}
+
                   {/* Per-Segment Multi-Modal Route Switcher & Details */}
                   <View style={styles.walkRow}>
                     <View
                       style={[
                         styles.walkLine,
-                        activeMode === 'subway' && styles.subwayLine,
+                        activeMode === 'subway' && { backgroundColor: primaryTransitColor },
                         activeMode === 'taxi' && styles.driveLine,
                       ]}
                     />
@@ -587,13 +667,21 @@ export function PlannerScreen({
                             const isCongested =
                               opt.mode === 'taxi' &&
                               (opt.trafficStatus === '拥堵' || opt.trafficStatus === '严重拥堵');
+                            const pillLabel =
+                              opt.mode === 'subway' && firstLeg?.lineName
+                                ? firstLeg.lineName.replace('地铁', '')
+                                : opt.label;
                             return (
                               <Pressable
                                 key={opt.mode}
                                 style={[
                                   styles.segmentModeBtn,
                                   selected && styles.segmentModeBtnActive,
-                                  selected && opt.mode === 'subway' && styles.segmentModeBtnSubway,
+                                  selected &&
+                                    opt.mode === 'subway' && {
+                                      backgroundColor: primaryTransitColor,
+                                      borderColor: primaryTransitColor,
+                                    },
                                   selected && opt.mode === 'taxi' && styles.segmentModeBtnDrive,
                                 ]}
                                 onPress={() => onSelectStopTravelMode(stop.id, opt.mode)}
@@ -616,7 +704,7 @@ export function PlannerScreen({
                                   ]}
                                   numberOfLines={1}
                                 >
-                                  {opt.label} {opt.durationMinutes}分
+                                  {pillLabel} {opt.durationMinutes}分
                                 </Text>
                                 {isCongested ? (
                                   <View style={styles.congestionDot} />
@@ -697,9 +785,40 @@ export function PlannerScreen({
                       ) : activeMode === 'subway' ? (
                         <View style={styles.transitCard}>
                           <View style={styles.transitTopRow}>
-                            {stop.transitDetail?.lines && stop.transitDetail.lines.length > 0 ? (
+                            {stop.transitDetail?.legs && stop.transitDetail.legs.length > 0 ? (
+                              stop.transitDetail.legs.map((leg, lIdx) => {
+                                const color =
+                                  leg.lineColor ||
+                                  resolveFallbackLineColor(leg.lineName, leg.isMetro);
+                                return (
+                                  <View key={`${leg.lineName}-${lIdx}`} style={styles.transitLineWrap}>
+                                    {lIdx > 0 ? (
+                                      <Ionicons
+                                        name="arrow-forward"
+                                        size={12}
+                                        color={theme.colors.inkMuted}
+                                      />
+                                    ) : null}
+                                    <View style={[styles.linePill, { backgroundColor: color }]}>
+                                      <Ionicons
+                                        name={leg.isMetro ? 'train-outline' : 'bus-outline'}
+                                        size={12}
+                                        color="#fff"
+                                      />
+                                      <Text style={styles.linePillText}>{leg.lineName}</Text>
+                                    </View>
+                                  </View>
+                                );
+                              })
+                            ) : stop.transitDetail?.lines && stop.transitDetail.lines.length > 0 ? (
                               stop.transitDetail.lines.map((line, lIdx) => (
-                                <View key={`${line}-${lIdx}`} style={styles.linePill}>
+                                <View
+                                  key={`${line}-${lIdx}`}
+                                  style={[
+                                    styles.linePill,
+                                    { backgroundColor: resolveFallbackLineColor(line, true) },
+                                  ]}
+                                >
                                   <Ionicons name="train-outline" size={12} color="#fff" />
                                   <Text style={styles.linePillText}>{line}</Text>
                                 </View>
@@ -714,8 +833,8 @@ export function PlannerScreen({
 
                           <View style={styles.durationRow}>
                             <View style={styles.durationChip}>
-                              <Ionicons name="subway-outline" size={12} color={theme.colors.blue} />
-                              <Text style={styles.durationChipText}>
+                              <Ionicons name="subway-outline" size={12} color={primaryTransitColor} />
+                              <Text style={[styles.durationChipText, { color: primaryTransitColor }]}>
                                 乘车约 {stop.transitDetail?.rideMinutes ?? activeOpt?.durationMinutes ?? Math.max(8, stop.walkFromPrevMinutes)} 分钟
                               </Text>
                             </View>
@@ -730,15 +849,28 @@ export function PlannerScreen({
 
                           {stop.transitDetail?.legs && stop.transitDetail.legs.length > 0 ? (
                             <View style={styles.legList}>
-                              {stop.transitDetail.legs.map((leg, idx) => (
-                                <Text key={`${leg.lineName}-${idx}`} style={styles.legText}>
-                                  {idx === 0 ? '① ' : `${idx + 1}. `}
-                                  {leg.departureStop}
-                                  {leg.entrance ? `(${leg.entrance}进)` : ''} 乘 {leg.lineName}
-                                  {leg.direction ? ` [${leg.direction}]` : ''} 坐 {leg.stopCount} 站（约 {leg.rideMinutes} 分钟）→ {leg.arrivalStop}
-                                  {leg.exit ? `(${leg.exit}出)` : ''}
-                                </Text>
-                              ))}
+                              {stop.transitDetail.legs.map((leg, idx) => {
+                                const legColor =
+                                  leg.lineColor ||
+                                  resolveFallbackLineColor(leg.lineName, leg.isMetro);
+                                return (
+                                  <View key={`${leg.lineName}-${idx}`} style={styles.legItemRow}>
+                                    <View
+                                      style={[styles.legColorDot, { backgroundColor: legColor }]}
+                                    />
+                                    <Text style={styles.legText}>
+                                      {leg.departureStop}
+                                      {leg.entrance ? `(${leg.entrance}进)` : ''} 乘{' '}
+                                      <Text style={{ color: legColor, fontWeight: '800' }}>
+                                        {leg.lineName}
+                                      </Text>
+                                      {leg.direction ? ` [${leg.direction}]` : ''} 坐 {leg.stopCount}{' '}
+                                      站（约 {leg.rideMinutes} 分钟）→ {leg.arrivalStop}
+                                      {leg.exit ? `(${leg.exit}出)` : ''}
+                                    </Text>
+                                  </View>
+                                );
+                              })}
                             </View>
                           ) : (
                             <Text style={styles.transitAdviceText}>
@@ -765,7 +897,11 @@ export function PlannerScreen({
                   >
                     <Pressable
                       onPress={() => onOpenDetail(stop)}
-                      style={[styles.stopCard, done && styles.stopCardDone]}
+                      style={[
+                        styles.stopCard,
+                        done && styles.stopCardDone,
+                        isDraggingThis && styles.stopCardDragging,
+                      ]}
                     >
                       <View style={styles.stopTop}>
                         {stop.imageUrl ? (
@@ -782,37 +918,6 @@ export function PlannerScreen({
                           <Text style={styles.stopName} numberOfLines={1}>{stop.name}</Text>
                         </View>
 
-                        {/* Compact reorder arrows */}
-                        {plan.stops.length > 1 ? (
-                          <View style={styles.reorderGroup}>
-                            <Pressable
-                              hitSlop={4}
-                              disabled={stopIdx === 0}
-                              style={[styles.reorderBtn, stopIdx === 0 && styles.reorderBtnDisabled]}
-                              onPress={(e) => {
-                                e.stopPropagation();
-                                onMoveStop(stop.id, 'up');
-                              }}
-                            >
-                              <Ionicons name="chevron-up" size={14} color={theme.colors.inkSecondary} />
-                            </Pressable>
-                            <Pressable
-                              hitSlop={4}
-                              disabled={stopIdx === plan.stops.length - 1}
-                              style={[
-                                styles.reorderBtn,
-                                stopIdx === plan.stops.length - 1 && styles.reorderBtnDisabled,
-                              ]}
-                              onPress={(e) => {
-                                e.stopPropagation();
-                                onMoveStop(stop.id, 'down');
-                              }}
-                            >
-                              <Ionicons name="chevron-down" size={14} color={theme.colors.inkSecondary} />
-                            </Pressable>
-                          </View>
-                        ) : null}
-
                         <Pressable
                           style={[styles.checkBtn, done && styles.checkBtnDone]}
                           onPress={(e) => {
@@ -825,6 +930,34 @@ export function PlannerScreen({
                             {autoDone ? '已自动打卡' : done ? '已打卡' : '打卡'}
                           </Text>
                         </Pressable>
+
+                        {/* Tactile drag-and-drop reorder handle */}
+                        {plan.stops.length > 1 ? (
+                          <DragHandle
+                            active={isDraggingThis}
+                            onDragStart={() => {
+                              dragOffsetY.setValue(0);
+                              setDragState({ fromIdx: stopIdx, targetIdx: stopIdx });
+                            }}
+                            onDragMove={(dy) => {
+                              dragOffsetY.setValue(dy);
+                              const nextTarget = computeDropTarget(stopIdx, dy, plan.stops.length);
+                              setDragState((prev) =>
+                                prev && prev.targetIdx === nextTarget
+                                  ? prev
+                                  : { fromIdx: stopIdx, targetIdx: nextTarget }
+                              );
+                            }}
+                            onDragEnd={(dy) => {
+                              const finalTarget = computeDropTarget(stopIdx, dy, plan.stops.length);
+                              dragOffsetY.setValue(0);
+                              setDragState(null);
+                              if (finalTarget !== stopIdx) {
+                                onReorderStop(stopIdx, finalTarget);
+                              }
+                            }}
+                          />
+                        ) : null}
                       </View>
 
                       {visitedBefore && !done ? (
@@ -878,7 +1011,13 @@ export function PlannerScreen({
                       </View>
                     </Pressable>
                   </SwipeableStopRow>
-                </View>
+
+                  {showDropBelow ? (
+                    <View style={styles.dropIndicator}>
+                      <Text style={styles.dropIndicatorText}>松手放到第 {stopIdx + 1} 站</Text>
+                    </View>
+                  ) : null}
+                </Animated.View>
               );
             })}
 
@@ -1217,8 +1356,39 @@ const styles = StyleSheet.create({
     borderRadius: 6,
   },
   durationChipWalkText: { fontSize: 11.5, fontWeight: '700', color: theme.colors.accent },
-  legList: { gap: 4 },
-  legText: { fontSize: 11.5, color: theme.colors.ink, lineHeight: 17, fontWeight: '600' },
+  legList: { gap: 5 },
+  legItemRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 6 },
+  legColorDot: { width: 7, height: 7, borderRadius: 3.5, marginTop: 5 },
+  legText: { flex: 1, fontSize: 11.5, color: theme.colors.ink, lineHeight: 17, fontWeight: '600' },
+  transitLineWrap: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  stopBlockDragging: {
+    zIndex: 50,
+    elevation: 12,
+  },
+  stopCardDragging: {
+    borderColor: theme.colors.accent,
+    borderWidth: 1.5,
+    shadowColor: '#000',
+    shadowOpacity: 0.18,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 10,
+  },
+  dropIndicator: {
+    marginVertical: 4,
+    paddingVertical: 6,
+    borderRadius: theme.radius.sm,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: theme.colors.accent,
+    backgroundColor: theme.colors.accentSoft,
+    alignItems: 'center',
+  },
+  dropIndicatorText: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: theme.colors.accent,
+  },
   prevVisitedBadge: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -20,6 +20,7 @@ export interface TravelOption {
   congestionMeters?: number;
   trafficLights?: number;
   tollYuan?: number;
+  polyline?: [number, number][];
   recommended?: boolean;
 }
 
@@ -127,6 +128,7 @@ export interface LocationInfo {
 
 export interface TransitLegDetail {
   lineName: string;
+  lineColor?: string;
   direction?: string;
   departureStop: string;
   arrivalStop: string;
@@ -135,12 +137,14 @@ export interface TransitLegDetail {
   stopCount: number;
   rideMinutes: number;
   isMetro?: boolean;
+  polyline?: [number, number][];
 }
 
 export interface TransitDetail {
   mode: 'walk' | 'subway' | 'bus' | 'taxi';
   lines: string[];
   legs: TransitLegDetail[];
+  walkPolylines?: [number, number][][];
   rideMinutes: number;
   walkMinutes: number;
   walkMeters: number;

@@ -63,9 +63,10 @@ type TravelOption struct {
 	DetailText       string `json:"detailText,omitempty"`
 	TrafficStatus    string `json:"trafficStatus,omitempty"`
 	CongestionMeters int    `json:"congestionMeters,omitempty"`
-	TrafficLights    int    `json:"trafficLights,omitempty"`
-	TollYuan         int    `json:"tollYuan,omitempty"`
-	Recommended      bool   `json:"recommended,omitempty"`
+	TrafficLights    int          `json:"trafficLights,omitempty"`
+	TollYuan         int          `json:"tollYuan,omitempty"`
+	Polyline         [][2]float64 `json:"polyline,omitempty"`
+	Recommended      bool         `json:"recommended,omitempty"`
 }
 
 type PlanStop struct {
@@ -846,7 +847,7 @@ func (s *Service) GenerateRoutePlan(ctx context.Context, req PlanRequest) RouteP
 			walk := s.amapClient.GetWalkingSegment(ctx, fLat, fLng, tLat, tLng, req.AmapKey, req.StrideCm)
 			drive := s.amapClient.GetDrivingSegment(ctx, fLat, fLng, tLat, tLng, req.AmapKey)
 			var transit *amap.TransitDetail
-			if walk.DistanceMeters > 800 || prefTravelMode == "transit" {
+			if walk.DistanceMeters > 450 || prefTravelMode == "transit" {
 				transit = s.amapClient.GetTransitSegment(ctx, fLat, fLng, tLat, tLng, req.City, req.AmapKey, req.StrideCm)
 			}
 			segResults[idx] = segResult{walk: walk, transit: transit, drive: drive}
@@ -868,7 +869,7 @@ func (s *Service) GenerateRoutePlan(ctx context.Context, req PlanRequest) RouteP
 		drv := segResults[i].drive
 		venueSteps := amap.EstimateVenueSteps(ws.poi.Category, req.Intensity)
 
-		useRealTransit := tp != nil && len(tp.Legs) > 0 && (seg.DistanceMeters > 800 || prefTravelMode == "transit")
+		useRealTransit := tp != nil && len(tp.Legs) > 0 && (seg.DistanceMeters > 450 || prefTravelMode == "transit")
 
 		// Estimate transit metrics for comparison chip even if AMap transit didn't return legs
 		estTransitWalkM := int(math.Min(700, math.Max(280, math.Round(float64(seg.DistanceMeters)*0.14))))
@@ -945,6 +946,7 @@ func (s *Service) GenerateRoutePlan(ctx context.Context, req PlanRequest) RouteP
 				WalkSteps:       seg.WalkSteps,
 				Summary:         fmt.Sprintf("步行约%d分 · %d步", seg.DurationMinutes, seg.WalkSteps),
 				DetailText:      walkDetailText,
+				Polyline:        seg.Polyline,
 				Recommended:     transitMode == "walk",
 			},
 			{
@@ -969,6 +971,7 @@ func (s *Service) GenerateRoutePlan(ctx context.Context, req PlanRequest) RouteP
 				CongestionMeters: drv.CongestionMeters,
 				TrafficLights:    drv.TrafficLights,
 				TollYuan:         drv.TollYuan,
+				Polyline:         drv.Polyline,
 				Recommended:      transitMode == "taxi",
 			},
 		}
@@ -1029,7 +1032,11 @@ func (s *Service) GenerateRoutePlan(ctx context.Context, req PlanRequest) RouteP
 		}
 
 		var td *amap.TransitDetail
-		if transitMode == "taxi" {
+		if useRealTransit {
+			// Always preserve real AMap subway/bus legs, line colors & polylines so switching
+			// any segment to public transit immediately shows real lines & map trajectories!
+			td = tp
+		} else if transitMode == "taxi" {
 			td = &amap.TransitDetail{
 				Mode:         "taxi",
 				Lines:        []string{"开车/打车"},
@@ -1042,8 +1049,6 @@ func (s *Service) GenerateRoutePlan(ctx context.Context, req PlanRequest) RouteP
 				HowToRide:    fmt.Sprintf("开车/打车约 %.1fkm，预计 %d 分钟到达（建议提前查看周边停车场）", float64(drv.DistanceMeters)/1000.0, drv.DurationMinutes),
 				Source:       drv.Source,
 			}
-		} else if useRealTransit && transitMode == "subway" {
-			td = tp
 		} else if isTransit {
 			lines := []string{}
 			if ws.aiSubwayLine != "" {

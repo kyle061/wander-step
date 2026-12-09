@@ -1158,6 +1158,124 @@ func sortAndBadgePois(pois []Poi, sortBy string, rankOffset int) []Poi {
 	return merged
 }
 
+var metroLineNumRe = regexp.MustCompile(`(\d+)\s*号线`)
+
+// ResolveTransitLineColor returns the authentic line color for Chinese metro lines
+// (matching Hangzhou & major city metro standards) or distinct bus/BRT colors.
+func ResolveTransitLineColor(lineName string, isMetro bool) string {
+	if !isMetro {
+		if strings.Contains(lineName, "快速公交") || strings.Contains(strings.ToUpper(lineName), "BRT") {
+			return "#0EA5E9"
+		}
+		return "#2563EB"
+	}
+	if m := metroLineNumRe.FindStringSubmatch(lineName); len(m) >= 2 {
+		switch m[1] {
+		case "1":
+			return "#E4002B" // 1号线 经典红
+		case "2":
+			return "#F58220" // 2号线 活力橙
+		case "3":
+			return "#EAB308" // 3号线 柠檬黄
+		case "4":
+			return "#009A44" // 4号线 翠绿
+		case "5":
+			return "#00A9E0" // 5号线 天蓝
+		case "6":
+			return "#0057B8" // 6号线 海洋蓝
+		case "7":
+			return "#7B3F9E" // 7号线 优雅紫
+		case "8":
+			return "#C8102E" // 8号线 绛红
+		case "9":
+			return "#B45309" // 9号线 棕橙
+		case "10":
+			return "#D97706" // 10号线 金黄
+		case "11":
+			return "#9333EA" // 11号线 紫罗兰
+		case "12":
+			return "#0D9488" // 12号线 碧青
+		case "13":
+			return "#EC4899" // 13号线 玫红
+		case "14":
+			return "#65A30D" // 14号线 橄榄绿
+		case "15":
+			return "#6366F1" // 15号线 靛蓝
+		case "16":
+			return "#EA580C" // 16号线 橘红
+		case "17":
+			return "#0284C7" // 17号线 湖蓝
+		case "18":
+			return "#15803D" // 18号线 深绿
+		case "19":
+			return "#00B2A9" // 19号线 机场快线青
+		}
+	}
+	if strings.Contains(lineName, "机场") || strings.Contains(lineName, "快线") {
+		return "#00B2A9"
+	}
+	// Deterministic vibrant color fallback for named lines (e.g. 八通线、昌平线、杭海城际)
+	palette := []string{"#E4002B", "#009A44", "#0057B8", "#7B3F9E", "#F58220", "#0D9488", "#EC4899"}
+	sum := 0
+	for _, r := range lineName {
+		sum += int(r)
+	}
+	return palette[sum%len(palette)]
+}
+
+// parseAmapPolyline converts AMap "lng,lat;lng,lat;..." string into downsampled [lat, lng] pairs.
+func parseAmapPolyline(raw string, maxPoints int) [][2]float64 {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ";")
+	pts := make([][2]float64, 0, len(parts))
+	for _, p := range parts {
+		xy := strings.Split(strings.TrimSpace(p), ",")
+		if len(xy) != 2 {
+			continue
+		}
+		lng, err1 := strconv.ParseFloat(strings.TrimSpace(xy[0]), 64)
+		lat, err2 := strconv.ParseFloat(strings.TrimSpace(xy[1]), 64)
+		if err1 != nil || err2 != nil || (lat == 0 && lng == 0) {
+			continue
+		}
+		pts = append(pts, [2]float64{math.Round(lat*1e6) / 1e6, math.Round(lng*1e6) / 1e6})
+	}
+	return downsamplePolyline(pts, maxPoints)
+}
+
+func mergeAmapStepPolylines(raws []string, maxPoints int) [][2]float64 {
+	var all [][2]float64
+	for _, r := range raws {
+		seg := parseAmapPolyline(r, 0)
+		for _, pt := range seg {
+			if len(all) > 0 && all[len(all)-1] == pt {
+				continue
+			}
+			all = append(all, pt)
+		}
+	}
+	return downsamplePolyline(all, maxPoints)
+}
+
+func downsamplePolyline(pts [][2]float64, maxPoints int) [][2]float64 {
+	if maxPoints <= 0 || len(pts) <= maxPoints {
+		return pts
+	}
+	out := make([][2]float64, 0, maxPoints)
+	step := float64(len(pts)-1) / float64(maxPoints-1)
+	for i := 0; i < maxPoints; i++ {
+		idx := int(math.Round(float64(i) * step))
+		if idx >= len(pts) {
+			idx = len(pts) - 1
+		}
+		out = append(out, pts[idx])
+	}
+	return out
+}
+
 func (c *Client) GetWalkingSegment(ctx context.Context, fromLat, fromLng, toLat, toLng float64, amapKey string, strideCm int) WalkingSegment {
 	if amapKey != "" {
 		q := url.Values{
@@ -1175,17 +1293,28 @@ func (c *Client) GetWalkingSegment(ctx context.Context, fromLat, fromLng, toLat,
 						Paths []struct {
 							Distance FlexString `json:"distance"`
 							Duration FlexString `json:"duration"`
+							Steps    []struct {
+								Polyline FlexString `json:"polyline"`
+							} `json:"steps"`
 						} `json:"paths"`
 					} `json:"route"`
 				}
 				if json.NewDecoder(resp.Body).Decode(&data) == nil && string(data.Status) == "1" && len(data.Route.Paths) > 0 {
-					dist, _ := strconv.Atoi(string(data.Route.Paths[0].Distance))
-					dur, _ := strconv.Atoi(string(data.Route.Paths[0].Duration))
+					p0 := data.Route.Paths[0]
+					dist, _ := strconv.Atoi(string(p0.Distance))
+					dur, _ := strconv.Atoi(string(p0.Duration))
 					durMin := int(math.Max(1, math.Round(float64(dur)/60.0)))
+					rawPolys := make([]string, 0, len(p0.Steps))
+					for _, st := range p0.Steps {
+						if string(st.Polyline) != "" {
+							rawPolys = append(rawPolys, string(st.Polyline))
+						}
+					}
 					return WalkingSegment{
 						DistanceMeters:  dist,
 						DurationMinutes: durMin,
 						WalkSteps:       MetersToSteps(dist, strideCm),
+						Polyline:        mergeAmapStepPolylines(rawPolys, 65),
 						Source:          "amap",
 					}
 				}
@@ -1267,6 +1396,9 @@ func (c *Client) GetTransitSegment(ctx context.Context, fromLat, fromLng, toLat,
 					Walking *struct {
 						Distance FlexString `json:"distance"`
 						Duration FlexString `json:"duration"`
+						Steps    []struct {
+							Polyline FlexString `json:"polyline"`
+						} `json:"steps"`
 					} `json:"walking"`
 					Bus *struct {
 						Buslines []struct {
@@ -1274,6 +1406,7 @@ func (c *Client) GetTransitSegment(ctx context.Context, fromLat, fromLng, toLat,
 							Type          FlexString `json:"type"`
 							Duration      FlexString `json:"duration"`
 							ViaNum        FlexString `json:"via_num"`
+							Polyline      FlexString `json:"polyline"`
 							DepartureStop struct {
 								Name FlexString `json:"name"`
 							} `json:"departure_stop"`
@@ -1322,6 +1455,7 @@ func (c *Client) GetTransitSegment(ctx context.Context, fromLat, fromLng, toLat,
 	tr := data.Route.Transits[preferredIdx]
 	var legs []TransitLegDetail
 	var lines []string
+	var walkPolylines [][][2]float64
 	rideSeconds := 0
 	walkMetersSum := 0
 	walkSecondsSum := 0
@@ -1333,6 +1467,17 @@ func (c *Client) GetTransitSegment(ctx context.Context, fromLat, fromLng, toLat,
 			wt, _ := strconv.Atoi(string(seg.Walking.Duration))
 			walkMetersSum += wd
 			walkSecondsSum += wt
+			if len(seg.Walking.Steps) > 0 {
+				wRaw := make([]string, 0, len(seg.Walking.Steps))
+				for _, wst := range seg.Walking.Steps {
+					if string(wst.Polyline) != "" {
+						wRaw = append(wRaw, string(wst.Polyline))
+					}
+				}
+				if wPoly := mergeAmapStepPolylines(wRaw, 35); len(wPoly) >= 2 {
+					walkPolylines = append(walkPolylines, wPoly)
+				}
+			}
 		}
 		if seg.Bus != nil && len(seg.Bus.Buslines) > 0 {
 			bl := seg.Bus.Buslines[0]
@@ -1364,6 +1509,7 @@ func (c *Client) GetTransitSegment(ctx context.Context, fromLat, fromLng, toLat,
 			}
 			legs = append(legs, TransitLegDetail{
 				LineName:      lineName,
+				LineColor:     ResolveTransitLineColor(lineName, isMetro),
 				Direction:     dir,
 				DepartureStop: string(bl.DepartureStop.Name),
 				ArrivalStop:   string(bl.ArrivalStop.Name),
@@ -1372,6 +1518,7 @@ func (c *Client) GetTransitSegment(ctx context.Context, fromLat, fromLng, toLat,
 				StopCount:     stopCount,
 				RideMinutes:   rideMin,
 				IsMetro:       isMetro,
+				Polyline:      parseAmapPolyline(string(bl.Polyline), 70),
 			})
 			lines = append(lines, lineName)
 		}
@@ -1426,16 +1573,17 @@ func (c *Client) GetTransitSegment(ctx context.Context, fromLat, fromLng, toLat,
 		mode = "subway"
 	}
 	return &TransitDetail{
-		Mode:         mode,
-		Lines:        lines,
-		Legs:         legs,
-		RideMinutes:  rideMinutes,
-		WalkMinutes:  walkMinutes,
-		WalkMeters:   totalWalkMeters,
-		WalkSteps:    MetersToSteps(totalWalkMeters, strideCm),
-		TotalMinutes: totalMinutes,
-		HowToRide:    strings.Join(rideParts, " → "),
-		Source:       "amap",
+		Mode:          mode,
+		Lines:         lines,
+		Legs:          legs,
+		WalkPolylines: walkPolylines,
+		RideMinutes:   rideMinutes,
+		WalkMinutes:   walkMinutes,
+		WalkMeters:    totalWalkMeters,
+		WalkSteps:     MetersToSteps(totalWalkMeters, strideCm),
+		TotalMinutes:  totalMinutes,
+		HowToRide:     strings.Join(rideParts, " → "),
+		Source:        "amap",
 	}
 }
 
@@ -1486,7 +1634,8 @@ func (c *Client) GetDrivingSegment(ctx context.Context, fromLat, fromLng, toLat,
 				Tolls         FlexString `json:"tolls"`
 				TrafficLights FlexString `json:"traffic_lights"`
 				Steps         []struct {
-					Tmcs []struct {
+					Polyline FlexString `json:"polyline"`
+					Tmcs     []struct {
 						Distance FlexString `json:"distance"`
 						Status   FlexString `json:"status"`
 					} `json:"tmcs"`
@@ -1510,9 +1659,13 @@ func (c *Client) GetDrivingSegment(ctx context.Context, fromLat, fromLng, toLat,
 	}
 	durMin := int(math.Max(3, math.Round(float64(durSec)/60.0)))
 
-	// Aggregate real-time AMap TMC traffic status across all driving steps
+	// Aggregate real-time AMap TMC traffic status and real driving polyline across all steps
 	severeM, jamM, slowM, clearM := 0, 0, 0, 0
+	rawDrivePolys := make([]string, 0, len(p0.Steps))
 	for _, st := range p0.Steps {
+		if string(st.Polyline) != "" {
+			rawDrivePolys = append(rawDrivePolys, string(st.Polyline))
+		}
 		for _, tmc := range st.Tmcs {
 			d, _ := strconv.Atoi(string(tmc.Distance))
 			s := strings.TrimSpace(string(tmc.Status))
@@ -1559,6 +1712,7 @@ func (c *Client) GetDrivingSegment(ctx context.Context, fromLat, fromLng, toLat,
 		TrafficStatus:    trafficStatus,
 		CongestionMeters: congestionM,
 		TrafficAdvice:    trafficAdvice,
+		Polyline:         mergeAmapStepPolylines(rawDrivePolys, 80),
 		Source:           "amap",
 	}
 }

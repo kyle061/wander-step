@@ -78,46 +78,51 @@ type SearchResult struct {
 }
 
 type WalkingSegment struct {
-	DistanceMeters  int    `json:"distanceMeters"`
-	DurationMinutes int    `json:"durationMinutes"`
-	WalkSteps       int    `json:"walkSteps"`
-	Source          string `json:"source"`
+	DistanceMeters  int          `json:"distanceMeters"`
+	DurationMinutes int          `json:"durationMinutes"`
+	WalkSteps       int          `json:"walkSteps"`
+	Polyline        [][2]float64 `json:"polyline,omitempty"`
+	Source          string       `json:"source"`
 }
 
 type DrivingSegment struct {
-	DistanceMeters   int    `json:"distanceMeters"`
-	DurationMinutes  int    `json:"durationMinutes"`
-	TollYuan         int    `json:"tollYuan"`
-	TrafficLights    int    `json:"trafficLights"`
-	TrafficStatus    string `json:"trafficStatus"` // "畅通" | "缓行" | "拥堵" | "严重拥堵" | "未知"
-	CongestionMeters int    `json:"congestionMeters"`
-	TrafficAdvice    string `json:"trafficAdvice"`
-	Source           string `json:"source"`
+	DistanceMeters   int          `json:"distanceMeters"`
+	DurationMinutes  int          `json:"durationMinutes"`
+	TollYuan         int          `json:"tollYuan"`
+	TrafficLights    int          `json:"trafficLights"`
+	TrafficStatus    string       `json:"trafficStatus"` // "畅通" | "缓行" | "拥堵" | "严重拥堵" | "未知"
+	CongestionMeters int          `json:"congestionMeters"`
+	TrafficAdvice    string       `json:"trafficAdvice"`
+	Polyline         [][2]float64 `json:"polyline,omitempty"`
+	Source           string       `json:"source"`
 }
 
 type TransitLegDetail struct {
-	LineName      string `json:"lineName"`
-	Direction     string `json:"direction,omitempty"`
-	DepartureStop string `json:"departureStop"`
-	ArrivalStop   string `json:"arrivalStop"`
-	Entrance      string `json:"entrance,omitempty"`
-	Exit          string `json:"exit,omitempty"`
-	StopCount     int    `json:"stopCount"`
-	RideMinutes   int    `json:"rideMinutes"`
-	IsMetro       bool   `json:"isMetro"`
+	LineName      string       `json:"lineName"`
+	LineColor     string       `json:"lineColor,omitempty"`
+	Direction     string       `json:"direction,omitempty"`
+	DepartureStop string       `json:"departureStop"`
+	ArrivalStop   string       `json:"arrivalStop"`
+	Entrance      string       `json:"entrance,omitempty"`
+	Exit          string       `json:"exit,omitempty"`
+	StopCount     int          `json:"stopCount"`
+	RideMinutes   int          `json:"rideMinutes"`
+	IsMetro       bool         `json:"isMetro"`
+	Polyline      [][2]float64 `json:"polyline,omitempty"`
 }
 
 type TransitDetail struct {
-	Mode         string             `json:"mode"` // "walk" | "subway" | "bus" | "taxi"
-	Lines        []string           `json:"lines"`
-	Legs         []TransitLegDetail `json:"legs"`
-	RideMinutes  int                `json:"rideMinutes"`
-	WalkMinutes  int                `json:"walkMinutes"`
-	WalkMeters   int                `json:"walkMeters"`
-	WalkSteps    int                `json:"walkSteps,omitempty"`
-	TotalMinutes int                `json:"totalMinutes"`
-	HowToRide    string             `json:"howToRide"`
-	Source       string             `json:"source,omitempty"`
+	Mode          string             `json:"mode"` // "walk" | "subway" | "bus" | "taxi"
+	Lines         []string           `json:"lines"`
+	Legs          []TransitLegDetail `json:"legs"`
+	WalkPolylines [][][2]float64     `json:"walkPolylines,omitempty"`
+	RideMinutes   int                `json:"rideMinutes"`
+	WalkMinutes   int                `json:"walkMinutes"`
+	WalkMeters    int                `json:"walkMeters"`
+	WalkSteps     int                `json:"walkSteps,omitempty"`
+	TotalMinutes  int                `json:"totalMinutes"`
+	HowToRide     string             `json:"howToRide"`
+	Source        string             `json:"source,omitempty"`
 }
 
 func HaversineMeters(lat1, lng1, lat2, lng2 float64) int {

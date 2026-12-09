@@ -2,21 +2,16 @@ import React, { useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
+  Easing,
   Image,
-  LayoutAnimation,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
-  UIManager,
+  Vibration,
   View,
 } from 'react-native';
-
-if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
-  UIManager.setLayoutAnimationEnabledExperimental(true);
-}
 import { Ionicons } from '@expo/vector-icons';
 import {
   ActiveRouteSession,
@@ -197,13 +192,22 @@ export function PlannerScreen({
   const [replaceTarget, setReplaceTarget] = useState<{ id: string; name: string } | null>(null);
   const [draggingStopId, setDraggingStopId] = useState<string | null>(null);
   const dragOffsetY = useRef(new Animated.Value(0)).current;
+  const dragScaleAnim = useRef(new Animated.Value(1)).current;
+  const shiftAnimsRef = useRef<Record<string, Animated.Value>>({});
   const itemHeightsRef = useRef<Record<string, number>>({});
   const dragSessionRef = useRef<{
     stopId: string;
-    currentIdx: number;
-    baselineDy: number;
-    didSwap: boolean;
+    fromIdx: number;
+    targetIdx: number;
+    heights: number[];
   } | null>(null);
+
+  const getShiftAnim = (id: string): Animated.Value => {
+    if (!shiftAnimsRef.current[id]) {
+      shiftAnimsRef.current[id] = new Animated.Value(0);
+    }
+    return shiftAnimsRef.current[id];
+  };
 
   const openAddModal = () => {
     setPickerMode('add');
@@ -595,6 +599,7 @@ export function PlannerScreen({
                 ? firstLeg.lineColor || resolveFallbackLineColor(firstLeg.lineName, firstLeg.isMetro)
                 : theme.colors.blue;
 
+              const shiftAnim = getShiftAnim(stop.id);
               const isDraggingThis = draggingStopId === stop.id;
 
               const trafficStatus = activeOpt?.trafficStatus || '';
@@ -614,14 +619,18 @@ export function PlannerScreen({
                   style={[
                     styles.stopBlock,
                     isDraggingThis && styles.stopBlockDragging,
-                    isDraggingThis && {
-                      transform: [{ translateY: dragOffsetY }, { scale: 1.02 }],
-                    },
+                    isDraggingThis
+                      ? {
+                          transform: [{ translateY: dragOffsetY }, { scale: dragScaleAnim }],
+                        }
+                      : {
+                          transform: [{ translateY: shiftAnim }],
+                        },
                   ]}
                 >
 
                   {/* Per-Segment Multi-Modal Route Switcher & Details */}
-                  <View style={styles.walkRow}>
+                  <View style={[styles.walkRow, isDraggingThis && { opacity: 0.32 }]}>
                     <View
                       style={[
                         styles.walkLine,
@@ -915,72 +924,123 @@ export function PlannerScreen({
                           </Text>
                         </Pressable>
 
-                        {/* Tactile home-screen style LIVE drag-and-drop reorder handle */}
+                        {/* 60fps native-driver live drag-and-drop reorder handle */}
                         {plan.stops.length > 1 ? (
                           <DragHandle
                             active={isDraggingThis}
                             onDragStart={() => {
+                              const heights = plan.stops.map(
+                                (s) => (itemHeightsRef.current[s.id] || 200) + 4
+                              );
+                              plan.stops.forEach((s) => getShiftAnim(s.id).setValue(0));
                               dragOffsetY.setValue(0);
+                              Animated.timing(dragScaleAnim, {
+                                toValue: 1.025,
+                                duration: 120,
+                                easing: Easing.out(Easing.cubic),
+                                useNativeDriver: true,
+                              }).start();
                               dragSessionRef.current = {
                                 stopId: stop.id,
-                                currentIdx: stopIdx,
-                                baselineDy: 0,
-                                didSwap: false,
+                                fromIdx: stopIdx,
+                                targetIdx: stopIdx,
+                                heights,
                               };
                               setDraggingStopId(stop.id);
                             }}
                             onDragMove={(dy) => {
                               const session = dragSessionRef.current;
                               if (!session || session.stopId !== stop.id) return;
-                              let relDy = dy - session.baselineDy;
+                              // 1:1 finger tracking with zero React re-renders
+                              dragOffsetY.setValue(dy);
+
+                              const { fromIdx, heights } = session;
                               const total = plan.stops.length;
+                              let nextTarget = fromIdx;
 
-                              // Live swap downward as soon as finger crosses next card's midpoint
-                              if (session.currentIdx < total - 1) {
-                                const nextStop = plan.stops[session.currentIdx + 1];
-                                const nextH = itemHeightsRef.current[nextStop?.id] || 220;
-                                if (relDy > nextH * 0.45) {
-                                  LayoutAnimation.configureNext(
-                                    LayoutAnimation.Presets.easeInEaseOut
-                                  );
-                                  onReorderStop(session.currentIdx, session.currentIdx + 1, true);
-                                  session.currentIdx += 1;
-                                  session.baselineDy += nextH;
-                                  session.didSwap = true;
-                                  relDy = dy - session.baselineDy;
+                              if (dy > 0) {
+                                let acc = 0;
+                                for (let k = fromIdx + 1; k < total; k++) {
+                                  if (dy >= acc + heights[k] * 0.42) {
+                                    nextTarget = k;
+                                    acc += heights[k];
+                                  } else {
+                                    break;
+                                  }
+                                }
+                              } else if (dy < 0) {
+                                let acc = 0;
+                                for (let k = fromIdx - 1; k >= 0; k--) {
+                                  if (-dy >= acc + heights[k] * 0.42) {
+                                    nextTarget = k;
+                                    acc += heights[k];
+                                  } else {
+                                    break;
+                                  }
                                 }
                               }
 
-                              // Live swap upward as soon as finger crosses previous card's midpoint
-                              if (session.currentIdx > 0) {
-                                const prevStop = plan.stops[session.currentIdx - 1];
-                                const prevH = itemHeightsRef.current[prevStop?.id] || 220;
-                                if (relDy < -prevH * 0.45) {
-                                  LayoutAnimation.configureNext(
-                                    LayoutAnimation.Presets.easeInEaseOut
-                                  );
-                                  onReorderStop(session.currentIdx, session.currentIdx - 1, true);
-                                  session.currentIdx -= 1;
-                                  session.baselineDy -= prevH;
-                                  session.didSwap = true;
-                                  relDy = dy - session.baselineDy;
-                                }
+                              if (nextTarget !== session.targetIdx) {
+                                session.targetIdx = nextTarget;
+                                Vibration.vibrate(12);
+                                const fromH = heights[fromIdx];
+                                plan.stops.forEach((s, j) => {
+                                  if (j === fromIdx) return;
+                                  let toValue = 0;
+                                  if (nextTarget > fromIdx && j > fromIdx && j <= nextTarget) {
+                                    toValue = -fromH;
+                                  } else if (nextTarget < fromIdx && j >= nextTarget && j < fromIdx) {
+                                    toValue = fromH;
+                                  }
+                                  Animated.timing(getShiftAnim(s.id), {
+                                    toValue,
+                                    duration: 190,
+                                    easing: Easing.out(Easing.cubic),
+                                    useNativeDriver: true,
+                                  }).start();
+                                });
                               }
-
-                              dragOffsetY.setValue(relDy);
                             }}
                             onDragEnd={() => {
-                              const didSwap = Boolean(dragSessionRef.current?.didSwap);
+                              const session = dragSessionRef.current;
                               dragSessionRef.current = null;
-                              Animated.spring(dragOffsetY, {
-                                toValue: 0,
-                                useNativeDriver: true,
-                                tension: 120,
-                                friction: 14,
-                              }).start(() => {
+                              if (!session) {
+                                dragOffsetY.setValue(0);
+                                dragScaleAnim.setValue(1);
                                 setDraggingStopId(null);
-                                if (didSwap) {
-                                  onFinishReorder();
+                                return;
+                              }
+                              const { fromIdx, targetIdx, heights } = session;
+                              let finalOffsetY = 0;
+                              if (targetIdx > fromIdx) {
+                                for (let k = fromIdx + 1; k <= targetIdx; k++) {
+                                  finalOffsetY += heights[k];
+                                }
+                              } else if (targetIdx < fromIdx) {
+                                for (let k = targetIdx; k < fromIdx; k++) {
+                                  finalOffsetY -= heights[k];
+                                }
+                              }
+
+                              Animated.parallel([
+                                Animated.timing(dragOffsetY, {
+                                  toValue: finalOffsetY,
+                                  duration: 165,
+                                  easing: Easing.out(Easing.cubic),
+                                  useNativeDriver: true,
+                                }),
+                                Animated.timing(dragScaleAnim, {
+                                  toValue: 1,
+                                  duration: 165,
+                                  easing: Easing.out(Easing.cubic),
+                                  useNativeDriver: true,
+                                }),
+                              ]).start(() => {
+                                dragOffsetY.setValue(0);
+                                plan.stops.forEach((s) => getShiftAnim(s.id).setValue(0));
+                                setDraggingStopId(null);
+                                if (targetIdx !== fromIdx) {
+                                  onReorderStop(fromIdx, targetIdx, false);
                                 }
                               });
                             }}

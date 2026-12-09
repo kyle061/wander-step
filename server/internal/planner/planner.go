@@ -54,13 +54,18 @@ var intensityMetas = map[string]intensityMeta{
 }
 
 type TravelOption struct {
-	Mode            string `json:"mode"` // "walk" | "subway" | "taxi"
-	Label           string `json:"label"`
-	DurationMinutes int    `json:"durationMinutes"`
-	DistanceMeters  int    `json:"distanceMeters"`
-	WalkSteps       int    `json:"walkSteps"`
-	Summary         string `json:"summary"`
-	Recommended     bool   `json:"recommended,omitempty"`
+	Mode             string `json:"mode"` // "walk" | "subway" | "taxi"
+	Label            string `json:"label"`
+	DurationMinutes  int    `json:"durationMinutes"`
+	DistanceMeters   int    `json:"distanceMeters"`
+	WalkSteps        int    `json:"walkSteps"`
+	Summary          string `json:"summary"`
+	DetailText       string `json:"detailText,omitempty"`
+	TrafficStatus    string `json:"trafficStatus,omitempty"`
+	CongestionMeters int    `json:"congestionMeters,omitempty"`
+	TrafficLights    int    `json:"trafficLights,omitempty"`
+	TollYuan         int    `json:"tollYuan,omitempty"`
+	Recommended      bool   `json:"recommended,omitempty"`
 }
 
 type PlanStop struct {
@@ -918,6 +923,19 @@ func (s *Service) GenerateRoutePlan(ctx context.Context, req PlanRequest) RouteP
 			}
 		}
 
+		transitDetailText := fmt.Sprintf("建议乘地铁/公交前往（约 %.1fkm），乘车约 %d 分钟，进出站步行约 %d 分钟",
+			float64(seg.DistanceMeters)/1000.0, estTransitRideMin, estTransitWalkMin)
+		if useRealTransit && tp.HowToRide != "" {
+			transitDetailText = tp.HowToRide
+		} else if ws.aiHowToRide != "" {
+			transitDetailText = ws.aiHowToRide
+		}
+		walkDetailText := fmt.Sprintf("步行 %.1fkm（约 %d 步），预计 %d 分钟到达",
+			float64(seg.DistanceMeters)/1000.0, seg.WalkSteps, seg.DurationMinutes)
+		if seg.DistanceMeters < 1000 {
+			walkDetailText = fmt.Sprintf("步行 %dm（约 %d 步），预计 %d 分钟直达", seg.DistanceMeters, seg.WalkSteps, seg.DurationMinutes)
+		}
+
 		travelOptions := []TravelOption{
 			{
 				Mode:            "walk",
@@ -926,6 +944,7 @@ func (s *Service) GenerateRoutePlan(ctx context.Context, req PlanRequest) RouteP
 				DistanceMeters:  seg.DistanceMeters,
 				WalkSteps:       seg.WalkSteps,
 				Summary:         fmt.Sprintf("步行约%d分 · %d步", seg.DurationMinutes, seg.WalkSteps),
+				DetailText:      walkDetailText,
 				Recommended:     transitMode == "walk",
 			},
 			{
@@ -935,16 +954,22 @@ func (s *Service) GenerateRoutePlan(ctx context.Context, req PlanRequest) RouteP
 				DistanceMeters:  seg.DistanceMeters,
 				WalkSteps:       estTransitWalkSteps,
 				Summary:         transitOptionSummary,
+				DetailText:      transitDetailText,
 				Recommended:     transitMode == "subway",
 			},
 			{
-				Mode:            "taxi",
-				Label:           "开车/打车",
-				DurationMinutes: drv.DurationMinutes,
-				DistanceMeters:  drv.DistanceMeters,
-				WalkSteps:       amap.MetersToSteps(120, req.StrideCm),
-				Summary:         fmt.Sprintf("驾车约%d分 · %.1fkm", drv.DurationMinutes, float64(drv.DistanceMeters)/1000.0),
-				Recommended:     transitMode == "taxi",
+				Mode:             "taxi",
+				Label:            "开车/打车",
+				DurationMinutes:  drv.DurationMinutes,
+				DistanceMeters:   drv.DistanceMeters,
+				WalkSteps:        amap.MetersToSteps(120, req.StrideCm),
+				Summary:          fmt.Sprintf("驾车约%d分 · %.1fkm", drv.DurationMinutes, float64(drv.DistanceMeters)/1000.0),
+				DetailText:       drv.TrafficAdvice,
+				TrafficStatus:    drv.TrafficStatus,
+				CongestionMeters: drv.CongestionMeters,
+				TrafficLights:    drv.TrafficLights,
+				TollYuan:         drv.TollYuan,
+				Recommended:      transitMode == "taxi",
 			},
 		}
 

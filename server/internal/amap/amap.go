@@ -1447,10 +1447,14 @@ func (c *Client) GetDrivingSegment(ctx context.Context, fromLat, fromLng, toLat,
 	}
 	estMin := int(math.Max(4, math.Round(float64(estDist)/520.0)+3))
 	fallback := DrivingSegment{
-		DistanceMeters:  estDist,
-		DurationMinutes: estMin,
-		TollYuan:        0,
-		Source:          "haversine",
+		DistanceMeters:   estDist,
+		DurationMinutes:  estMin,
+		TollYuan:         0,
+		TrafficLights:    int(math.Max(1, math.Round(float64(estDist)/650.0))),
+		TrafficStatus:    "未知",
+		CongestionMeters: 0,
+		TrafficAdvice:    fmt.Sprintf("预计驾车约 %.1fkm（约 %d 分钟），出发前建议高德查看实时路况", float64(estDist)/1000.0, estMin),
+		Source:           "haversine",
 	}
 	if strings.TrimSpace(amapKey) == "" {
 		return fallback
@@ -1460,6 +1464,7 @@ func (c *Client) GetDrivingSegment(ctx context.Context, fromLat, fromLng, toLat,
 		"origin":      {fmt.Sprintf("%.6f,%.6f", fromLng, fromLat)},
 		"destination": {fmt.Sprintf("%.6f,%.6f", toLng, toLat)},
 		"strategy":    {"0"},
+		"extensions":  {"all"},
 	}
 	dCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
@@ -1476,9 +1481,16 @@ func (c *Client) GetDrivingSegment(ctx context.Context, fromLat, fromLng, toLat,
 		Status FlexString `json:"status"`
 		Route  struct {
 			Paths []struct {
-				Distance FlexString `json:"distance"`
-				Duration FlexString `json:"duration"`
-				Tolls    FlexString `json:"tolls"`
+				Distance      FlexString `json:"distance"`
+				Duration      FlexString `json:"duration"`
+				Tolls         FlexString `json:"tolls"`
+				TrafficLights FlexString `json:"traffic_lights"`
+				Steps         []struct {
+					Tmcs []struct {
+						Distance FlexString `json:"distance"`
+						Status   FlexString `json:"status"`
+					} `json:"tmcs"`
+				} `json:"steps"`
 			} `json:"paths"`
 		} `json:"route"`
 	}
@@ -1492,15 +1504,62 @@ func (c *Client) GetDrivingSegment(ctx context.Context, fromLat, fromLng, toLat,
 	dist, _ := strconv.Atoi(string(p0.Distance))
 	durSec, _ := strconv.Atoi(string(p0.Duration))
 	tolls, _ := strconv.Atoi(string(p0.Tolls))
+	lights, _ := strconv.Atoi(string(p0.TrafficLights))
 	if dist <= 0 {
 		return fallback
 	}
 	durMin := int(math.Max(3, math.Round(float64(durSec)/60.0)))
+
+	// Aggregate real-time AMap TMC traffic status across all driving steps
+	severeM, jamM, slowM, clearM := 0, 0, 0, 0
+	for _, st := range p0.Steps {
+		for _, tmc := range st.Tmcs {
+			d, _ := strconv.Atoi(string(tmc.Distance))
+			s := strings.TrimSpace(string(tmc.Status))
+			switch s {
+			case "严重拥堵":
+				severeM += d
+			case "拥堵":
+				jamM += d
+			case "缓行":
+				slowM += d
+			case "畅通":
+				clearM += d
+			}
+		}
+	}
+	congestionM := severeM + jamM
+	trafficStatus := "畅通"
+	trafficAdvice := fmt.Sprintf("实时路况畅通，驾车 %.1fkm 约 %d 分钟", float64(dist)/1000.0, durMin)
+	switch {
+	case severeM >= 400 || congestionM >= 2500:
+		trafficStatus = "严重拥堵"
+		trafficAdvice = fmt.Sprintf("沿途约 %.1fkm 严重拥堵，建议改乘地铁或错峰出发", float64(congestionM)/1000.0)
+	case congestionM >= 500 || (dist > 0 && float64(congestionM)/float64(dist) >= 0.18):
+		trafficStatus = "拥堵"
+		trafficAdvice = fmt.Sprintf("沿途约 %.1fkm 拥堵，预留缓冲时间或考虑地铁", float64(congestionM)/1000.0)
+	case slowM >= 600 || (dist > 0 && float64(slowM)/float64(dist) >= 0.25):
+		trafficStatus = "缓行"
+		trafficAdvice = fmt.Sprintf("局部路段缓行（约 %.1fkm），整体通行尚可", float64(slowM)/1000.0)
+	case clearM == 0 && slowM == 0 && congestionM == 0:
+		trafficStatus = "畅通"
+	}
+	if lights > 0 {
+		trafficAdvice += fmt.Sprintf(" · 约 %d 个红绿灯", lights)
+	}
+	if tolls > 0 {
+		trafficAdvice += fmt.Sprintf(" · 过路费约 ¥%d", tolls)
+	}
+
 	return DrivingSegment{
-		DistanceMeters:  dist,
-		DurationMinutes: durMin,
-		TollYuan:        tolls,
-		Source:          "amap",
+		DistanceMeters:   dist,
+		DurationMinutes:  durMin,
+		TollYuan:         tolls,
+		TrafficLights:    lights,
+		TrafficStatus:    trafficStatus,
+		CongestionMeters: congestionM,
+		TrafficAdvice:    trafficAdvice,
+		Source:           "amap",
 	}
 }
 

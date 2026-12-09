@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -46,27 +46,57 @@ export function TravelButlerCard({
   butler,
   loading,
 }: Props) {
+  const [expanded, setExpanded] = useState<boolean>(false);
   const dateOptions = useMemo(() => buildDepartureDateOptions(14), []);
+
+  // Collapsed compact bar by default (weather still fetched silently in background for rain/snow effects)
+  if (!expanded) {
+    return (
+      <Pressable style={styles.compactBar} onPress={() => setExpanded(true)}>
+        <View style={styles.compactLeft}>
+          <Ionicons
+            name={getWeatherIonicon(butler?.weather?.icon)}
+            size={18}
+            color={butler?.needsUmbrella ? '#2563EB' : theme.colors.accent}
+          />
+          <Text style={styles.compactText} numberOfLines={1}>
+            {butler
+              ? `${(city || butler.city || '').replace(/市$/, '')} · ${butler.weather.condition} ${Math.round(butler.weather.tempMin)}°~${Math.round(butler.weather.tempMax)}°C${butler.needsUmbrella ? ' · 建议带伞' : ''}`
+              : loading
+                ? '正在获取今日天气...'
+                : '出行天气与穿衣管家'}
+          </Text>
+        </View>
+        <View style={styles.compactRight}>
+          <Text style={styles.compactAction}>14天预报</Text>
+          <Ionicons name="chevron-down" size={14} color={theme.colors.inkMuted} />
+        </View>
+      </Pressable>
+    );
+  }
 
   return (
     <View style={styles.card}>
-      <View style={styles.headerRow}>
+      <Pressable style={styles.headerRow} onPress={() => setExpanded(false)}>
         <View style={styles.headerLeft}>
           <View style={styles.butlerIcon}>
             <Ionicons name="partly-sunny" size={16} color="#fff" />
           </View>
-          <View style={{ flex: 1 }}>
+          <View style={{ flex: 1, minWidth: 0 }}>
             <Text style={styles.title}>贴心出行管家 · 天气与穿搭</Text>
-            <Text style={styles.sub}>选择预计出发日（支持未来 14 天，如“下周五”）</Text>
+            <Text style={styles.sub}>选择预计出发日（支持未来 14 天，点击收起）</Text>
           </View>
         </View>
-        {city ? (
-          <View style={styles.cityPill}>
-            <Ionicons name="location-outline" size={11} color={theme.colors.accent} />
-            <Text style={styles.cityPillText}>{city.replace(/市$/, '')}</Text>
-          </View>
-        ) : null}
-      </View>
+        <View style={styles.collapseRight}>
+          {city ? (
+            <View style={styles.cityPill}>
+              <Ionicons name="location-outline" size={11} color={theme.colors.accent} />
+              <Text style={styles.cityPillText}>{city.replace(/市$/, '')}</Text>
+            </View>
+          ) : null}
+          <Ionicons name="chevron-up" size={16} color={theme.colors.inkMuted} />
+        </View>
+      </Pressable>
 
       {/* Scrollable 14-day Departure Date Picker */}
       <ScrollView
@@ -233,6 +263,23 @@ export function TravelButlerCard({
 }
 
 const styles = StyleSheet.create({
+  compactBar: {
+    backgroundColor: 'rgba(255, 255, 255, 0.9)',
+    borderRadius: 14,
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  compactLeft: { flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 },
+  compactText: { fontSize: 12.5, fontWeight: '700', color: theme.colors.ink, flexShrink: 1 },
+  compactRight: { flexDirection: 'row', alignItems: 'center', gap: 3 },
+  compactAction: { fontSize: 11.5, fontWeight: '700', color: theme.colors.accent },
+  collapseRight: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   card: {
     backgroundColor: theme.colors.surface,
     borderRadius: theme.radius.lg,

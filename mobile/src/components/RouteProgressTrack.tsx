@@ -27,8 +27,6 @@ export function RouteProgressTrack({
   onPressStop,
 }: Props) {
   const pulseAnim = useRef(new Animated.Value(0)).current;
-  const bounceAnim = useRef(new Animated.Value(0)).current;
-  const swayAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
     const flow = Animated.loop(
@@ -39,47 +37,11 @@ export function RouteProgressTrack({
         useNativeDriver: true,
       })
     );
-    const bounce = Animated.loop(
-      Animated.sequence([
-        Animated.timing(bounceAnim, {
-          toValue: -4.5,
-          duration: 380,
-          easing: Easing.inOut(Easing.ease),
-          useNativeDriver: true,
-        }),
-        Animated.timing(bounceAnim, {
-          toValue: 0,
-          duration: 380,
-          easing: Easing.inOut(Easing.ease),
-          useNativeDriver: true,
-        }),
-      ])
-    );
-    const sway = Animated.loop(
-      Animated.sequence([
-        Animated.timing(swayAnim, {
-          toValue: 1,
-          duration: 420,
-          easing: Easing.inOut(Easing.sin),
-          useNativeDriver: true,
-        }),
-        Animated.timing(swayAnim, {
-          toValue: -1,
-          duration: 420,
-          easing: Easing.inOut(Easing.sin),
-          useNativeDriver: true,
-        }),
-      ])
-    );
     flow.start();
-    bounce.start();
-    sway.start();
     return () => {
       flow.stop();
-      bounce.stop();
-      sway.stop();
     };
-  }, [pulseAnim, bounceAnim, swayAnim]);
+  }, [pulseAnim]);
 
   const completedSet = useMemo(() => new Set(completedStopIds), [completedStopIds]);
   const totalStops = stops.length;
@@ -104,7 +66,6 @@ export function RouteProgressTrack({
   if (totalStops === 0) return null;
 
   const pctDisplay = Math.round((completedCount / totalStops) * 100);
-  const avatarLeftPct = Math.max(4, Math.min(92, Math.round(progressRatio * 100)));
 
   return (
     <LinearGradient
@@ -134,57 +95,6 @@ export function RouteProgressTrack({
             {completedCount}/{totalStops} · {pctDisplay}%
           </Text>
         </View>
-      </View>
-
-      {/* Hand-Drawn Line Puppy ("线条小狗 小白") Avatar Track */}
-      <View style={styles.avatarLane}>
-        <Animated.View
-          style={[
-            styles.avatarWrap,
-            {
-              left: `${avatarLeftPct}%`,
-              transform: [
-                { translateX: -20 },
-                { translateY: bounceAnim },
-                {
-                  rotate: swayAnim.interpolate({
-                    inputRange: [-1, 1],
-                    outputRange: ['-7deg', '7deg'],
-                  }),
-                },
-              ],
-            },
-          ]}
-        >
-          {/* Cute Line Puppy Xiaobai (纯白团子 + 粗黑手绘描边 + 圆圆竖耳 + 挥手小短爪) */}
-          <View style={styles.puppyStage}>
-            {/* Left & Right Upright Rounded Ears */}
-            <View style={styles.puppyEarLeft} />
-            <View style={styles.puppyEarRight} />
-            {/* Raised Stubby Waving Arms */}
-            <View style={styles.puppyArmLeft} />
-            <View style={styles.puppyArmRight} />
-            {/* Chubby Pure-White Marshmallow Body */}
-            <View style={styles.puppyBody}>
-              <View style={styles.puppyEyesRow}>
-                <View style={styles.puppyEyeDot} />
-                <View style={styles.puppyNoseDot} />
-                <View style={styles.puppyEyeDot} />
-              </View>
-              <View style={styles.puppyMouthRow}>
-                <View style={styles.puppyBlush} />
-                <Text style={styles.puppyMouth}>ω</Text>
-                <View style={styles.puppyBlush} />
-              </View>
-            </View>
-            {/* Tiny Stubby Feet */}
-            <View style={styles.puppyFeetRow}>
-              <View style={styles.puppyFoot} />
-              <View style={styles.puppyFoot} />
-            </View>
-          </View>
-          <View style={styles.avatarShadow} />
-        </Animated.View>
       </View>
 
       {/* Segmented Cyber-Tech Progress Bar (1 segment per destination!) */}

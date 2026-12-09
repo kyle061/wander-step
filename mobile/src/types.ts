@@ -15,6 +15,11 @@ export interface TravelOption {
   distanceMeters: number;
   walkSteps: number;
   summary: string;
+  detailText?: string;
+  trafficStatus?: string;
+  congestionMeters?: number;
+  trafficLights?: number;
+  tollYuan?: number;
   recommended?: boolean;
 }
 

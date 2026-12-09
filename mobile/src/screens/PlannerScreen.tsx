@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -25,6 +25,8 @@ import { theme } from '../theme';
 import { RouteMapCard, openAmapNavigation } from '../components/RouteMapCard';
 import { RouteProgressTrack } from '../components/RouteProgressTrack';
 import { TravelButlerCard } from '../components/TravelButlerCard';
+import { SwipeableStopRow } from '../components/SwipeableStopRow';
+import { StopPickerModal } from '../components/StopPickerModal';
 import { findVisitedSpotMatch, formatVisitDateShort } from '../services/cloudSyncService';
 import {
   computeLiveDistanceAndSteps,
@@ -65,6 +67,12 @@ interface Props {
   onStopRoute: () => void;
   onToggleStopCompleted: (stopId: string) => void;
   onOpenDetail: (poi: Poi) => void;
+  candidatePois: Poi[];
+  onRemoveStop: (stopId: string) => void;
+  onReplaceStop: (stopId: string, newPoi: Poi) => void;
+  onAddStop: (newPoi: Poi) => void;
+  onMoveStop: (stopId: string, direction: 'up' | 'down') => void;
+  onSelectStopTravelMode: (stopId: string, mode: 'walk' | 'subway' | 'taxi') => void;
 }
 
 const TRAVEL_MODE_OPTIONS: {
@@ -160,7 +168,28 @@ export function PlannerScreen({
   onStopRoute,
   onToggleStopCompleted,
   onOpenDetail,
+  candidatePois,
+  onRemoveStop,
+  onReplaceStop,
+  onAddStop,
+  onMoveStop,
+  onSelectStopTravelMode,
 }: Props) {
+  const [pickerVisible, setPickerVisible] = useState(false);
+  const [pickerMode, setPickerMode] = useState<'add' | 'replace'>('add');
+  const [replaceTarget, setReplaceTarget] = useState<{ id: string; name: string } | null>(null);
+
+  const openAddModal = () => {
+    setPickerMode('add');
+    setReplaceTarget(null);
+    setPickerVisible(true);
+  };
+
+  const openReplaceModal = (stopId: string, stopName: string) => {
+    setPickerMode('replace');
+    setReplaceTarget({ id: stopId, name: stopName });
+    setPickerVisible(true);
+  };
   const isThisPlanActive = Boolean(activeSession?.isActive && plan && activeSession.planId === plan.id);
   const autoCheckedSet = new Set(activeSession?.autoCheckedStopIds || []);
   const nextUncompletedStop = plan
@@ -512,18 +541,160 @@ export function PlannerScreen({
 
           {/* Timeline Stops */}
           <View style={styles.timeline}>
-            {plan.stops.map((stop) => {
+            <View style={styles.timelineHintRow}>
+              <Ionicons name="swap-horizontal-outline" size={13} color={theme.colors.inkMuted} />
+              <Text style={styles.timelineHintText}>
+                左滑站点卡片可更换或删除，点击每段交通方案可切换查看单独路线与实时路况
+              </Text>
+            </View>
+
+            {plan.stops.map((stop, stopIdx) => {
               const done = completedStopIds.includes(stop.id);
               const autoDone = autoCheckedSet.has(stop.id);
               const isFood = stop.category === 'food';
               const visitedBefore = findVisitedSpotMatch(stop, visitedSpots, plan.city);
+              const activeMode: 'walk' | 'subway' | 'taxi' =
+                stop.transitMode || (stop.needsSubway ? 'subway' : 'walk');
+              const activeOpt =
+                stop.travelOptions?.find((o) => o.mode === activeMode) ||
+                stop.travelOptions?.[0];
+
+              const trafficStatus = activeOpt?.trafficStatus || '';
+              const trafficStyle =
+                trafficStatus === '严重拥堵' || trafficStatus === '拥堵'
+                  ? { bg: '#FEE2E2', border: '#FCA5A5', text: '#DC2626', dot: '#DC2626' }
+                  : trafficStatus === '缓行'
+                  ? { bg: '#FEF3C7', border: '#FCD34D', text: '#B45309', dot: '#D97706' }
+                  : { bg: '#DCFCE7', border: '#86EFAC', text: '#15803D', dot: '#16A34A' };
+
               return (
                 <View key={stop.id} style={styles.stopBlock}>
-                  {/* Walking / Subway Transit Connector */}
+                  {/* Per-Segment Multi-Modal Route Switcher & Details */}
                   <View style={styles.walkRow}>
-                    <View style={[styles.walkLine, stop.needsSubway && styles.subwayLine]} />
+                    <View
+                      style={[
+                        styles.walkLine,
+                        activeMode === 'subway' && styles.subwayLine,
+                        activeMode === 'taxi' && styles.driveLine,
+                      ]}
+                    />
                     <View style={{ flex: 1, gap: 6 }}>
-                      {stop.needsSubway ? (
+                      {/* Interactive Mode Switcher Pills */}
+                      {stop.travelOptions && stop.travelOptions.length > 0 ? (
+                        <View style={styles.segmentModeRow}>
+                          {stop.travelOptions.map((opt) => {
+                            const selected = opt.mode === activeMode;
+                            const isCongested =
+                              opt.mode === 'taxi' &&
+                              (opt.trafficStatus === '拥堵' || opt.trafficStatus === '严重拥堵');
+                            return (
+                              <Pressable
+                                key={opt.mode}
+                                style={[
+                                  styles.segmentModeBtn,
+                                  selected && styles.segmentModeBtnActive,
+                                  selected && opt.mode === 'subway' && styles.segmentModeBtnSubway,
+                                  selected && opt.mode === 'taxi' && styles.segmentModeBtnDrive,
+                                ]}
+                                onPress={() => onSelectStopTravelMode(stop.id, opt.mode)}
+                              >
+                                <Ionicons
+                                  name={
+                                    opt.mode === 'walk'
+                                      ? 'walk-outline'
+                                      : opt.mode === 'subway'
+                                      ? 'subway-outline'
+                                      : 'car-outline'
+                                  }
+                                  size={12}
+                                  color={selected ? '#fff' : theme.colors.inkSecondary}
+                                />
+                                <Text
+                                  style={[
+                                    styles.segmentModeText,
+                                    selected && styles.segmentModeTextActive,
+                                  ]}
+                                  numberOfLines={1}
+                                >
+                                  {opt.label} {opt.durationMinutes}分
+                                </Text>
+                                {isCongested ? (
+                                  <View style={styles.congestionDot} />
+                                ) : null}
+                              </Pressable>
+                            );
+                          })}
+                        </View>
+                      ) : null}
+
+                      {/* Selected Mode Individual Route Detail */}
+                      {activeMode === 'taxi' ? (
+                        <View style={styles.driveCard}>
+                          <View style={styles.driveTopRow}>
+                            <View style={styles.drivePill}>
+                              <Ionicons name="car-outline" size={12} color="#fff" />
+                              <Text style={styles.drivePillText}>
+                                开车/打车 · 约 {activeOpt?.durationMinutes ?? stop.walkFromPrevMinutes} 分钟
+                              </Text>
+                            </View>
+                            {trafficStatus ? (
+                              <View
+                                style={[
+                                  styles.trafficBadge,
+                                  {
+                                    backgroundColor: trafficStyle.bg,
+                                    borderColor: trafficStyle.border,
+                                  },
+                                ]}
+                              >
+                                <View
+                                  style={[
+                                    styles.trafficDot,
+                                    { backgroundColor: trafficStyle.dot },
+                                  ]}
+                                />
+                                <Text style={[styles.trafficText, { color: trafficStyle.text }]}>
+                                  路况{trafficStatus}
+                                  {activeOpt?.congestionMeters && activeOpt.congestionMeters >= 300
+                                    ? ` (${formatDistanceShort(activeOpt.congestionMeters)})`
+                                    : ''}
+                                </Text>
+                              </View>
+                            ) : null}
+                          </View>
+
+                          <View style={styles.durationRow}>
+                            <View style={styles.driveMetaChip}>
+                              <Ionicons name="speedometer-outline" size={11} color="#0F766E" />
+                              <Text style={styles.driveMetaText}>
+                                全程 {formatDistanceShort(activeOpt?.distanceMeters ?? stop.walkFromPrevMeters)}
+                              </Text>
+                            </View>
+                            {activeOpt?.trafficLights ? (
+                              <View style={styles.driveMetaChip}>
+                                <Ionicons name="radio-button-on-outline" size={11} color="#0F766E" />
+                                <Text style={styles.driveMetaText}>
+                                  红绿灯 {activeOpt.trafficLights} 个
+                                </Text>
+                              </View>
+                            ) : null}
+                            {activeOpt?.tollYuan && activeOpt.tollYuan > 0 ? (
+                              <View style={styles.driveMetaChip}>
+                                <Ionicons name="card-outline" size={11} color="#B45309" />
+                                <Text style={[styles.driveMetaText, { color: '#B45309' }]}>
+                                  高速费约 ¥{activeOpt.tollYuan}
+                                </Text>
+                              </View>
+                            ) : null}
+                          </View>
+
+                          <Text style={styles.transitAdviceText}>
+                            {activeOpt?.detailText ||
+                              activeOpt?.summary ||
+                              '建议驾车前往，出发前可点击右下角高德驾车导航查看实时车道级避堵。'}
+                          </Text>
+                        </View>
+                      ) : activeMode === 'subway' ? (
                         <View style={styles.transitCard}>
                           <View style={styles.transitTopRow}>
                             {stop.transitDetail?.lines && stop.transitDetail.lines.length > 0 ? (
@@ -536,7 +707,7 @@ export function PlannerScreen({
                             ) : (
                               <View style={styles.linePill}>
                                 <Ionicons name="train-outline" size={12} color="#fff" />
-                                <Text style={styles.linePillText}>地铁/公交</Text>
+                                <Text style={styles.linePillText}>地铁/公交方案</Text>
                               </View>
                             )}
                           </View>
@@ -545,13 +716,13 @@ export function PlannerScreen({
                             <View style={styles.durationChip}>
                               <Ionicons name="subway-outline" size={12} color={theme.colors.blue} />
                               <Text style={styles.durationChipText}>
-                                乘车约 {stop.transitDetail?.rideMinutes ?? Math.max(8, stop.walkFromPrevMinutes)} 分钟
+                                乘车约 {stop.transitDetail?.rideMinutes ?? activeOpt?.durationMinutes ?? Math.max(8, stop.walkFromPrevMinutes)} 分钟
                               </Text>
                             </View>
                             <View style={styles.durationChipWalk}>
                               <Ionicons name="walk-outline" size={12} color={theme.colors.accent} />
                               <Text style={styles.durationChipWalkText}>
-                                走路约 {stop.transitDetail?.walkMinutes ?? stop.walkFromPrevMinutes} 分钟
+                                接驳步行约 {stop.transitDetail?.walkMinutes ?? Math.max(3, Math.round((activeOpt?.walkSteps || 400) / 100))} 分钟
                                 {stop.transitDetail?.walkMeters ? `（${stop.transitDetail.walkMeters}m）` : ''}
                               </Text>
                             </View>
@@ -571,7 +742,7 @@ export function PlannerScreen({
                             </View>
                           ) : (
                             <Text style={styles.transitAdviceText}>
-                              怎么乘坐：{stop.transitDetail?.howToRide || stop.transitAdvice}
+                              怎么乘坐：{stop.transitDetail?.howToRide || activeOpt?.detailText || stop.transitAdvice || '建议乘坐地铁或公交前往'}
                             </Text>
                           )}
                         </View>
@@ -579,137 +750,163 @@ export function PlannerScreen({
                         <View style={styles.walkChip}>
                           <Ionicons name="walk-outline" size={13} color={theme.colors.accent} />
                           <Text style={styles.walkChipText}>
-                            走路约 {stop.transitDetail?.walkMinutes ?? stop.walkFromPrevMinutes} 分钟（{stop.walkFromPrevMeters}m · 无需乘车）
+                            {activeOpt?.detailText ||
+                              `走路约 ${activeOpt?.durationMinutes ?? stop.walkFromPrevMinutes} 分钟（${formatDistanceShort(activeOpt?.distanceMeters ?? stop.walkFromPrevMeters)} · 约 ${(activeOpt?.walkSteps ?? stop.walkFromPrevSteps).toLocaleString()} 步）`}
                           </Text>
                         </View>
                       )}
                     </View>
                   </View>
 
-                  <Pressable
-                    onPress={() => onOpenDetail(stop)}
-                    style={[styles.stopCard, done && styles.stopCardDone]}
+                  <SwipeableStopRow
+                    resetKey={`${plan.id}-${plan.stops.length}-${stop.id}`}
+                    onReplace={() => openReplaceModal(stop.id, stop.name)}
+                    onDelete={() => onRemoveStop(stop.id)}
                   >
-                    <View style={styles.stopTop}>
-                      {stop.imageUrl ? (
-                        <Image source={{ uri: stop.imageUrl }} style={styles.stopThumb} resizeMode="cover" />
-                      ) : (
-                        <View style={[styles.orderDot, { backgroundColor: isFood ? theme.colors.food : theme.colors.spot }]}>
-                          <Text style={styles.orderText}>{stop.order}</Text>
-                        </View>
-                      )}
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.timeText}>
-                          第 {stop.order} 站 · {stop.arrivalTime} - {stop.departureTime}
-                        </Text>
-                        <Text style={styles.stopName} numberOfLines={1}>{stop.name}</Text>
-                      </View>
-                      <Pressable
-                        style={[styles.checkBtn, done && styles.checkBtnDone]}
-                        onPress={(e) => {
-                          e.stopPropagation();
-                          onToggleStopCompleted(stop.id);
-                        }}
-                      >
-                        <Ionicons name={done ? 'checkmark-circle' : 'ellipse-outline'} size={18} color={done ? theme.colors.spot : theme.colors.inkMuted} />
-                        <Text style={[styles.checkBtnText, done && styles.checkBtnTextDone]}>
-                          {autoDone ? '已自动打卡' : done ? '已打卡' : '打卡'}
-                        </Text>
-                      </Pressable>
-                    </View>
-
-                    {visitedBefore && !done ? (
-                      <View style={styles.prevVisitedBadge}>
-                        <Ionicons name="checkmark-done-outline" size={13} color={theme.colors.spot} />
-                        <Text style={styles.prevVisitedText}>
-                          历史足迹提示：这个地点你之前已去过（{formatVisitDateShort(visitedBefore.lastVisitedAt)}）
-                        </Text>
-                      </View>
-                    ) : null}
-
-                    <Text style={styles.highlightText}>✨ {stop.highlight}</Text>
-                    <Text style={styles.tipText}>💡 {stop.tip}</Text>
-
-                    {/* Live GPS distance & steps from user's current position */}
-                    {hasValidCoordinates(location) ? (
-                      (() => {
-                        const liveStop = computeLiveDistanceAndSteps(location, stop, strideCm, stop.distanceMeters);
-                        return (
-                          <View style={styles.liveGpsStrip}>
-                            <Ionicons name="locate-outline" size={12} color={theme.colors.accent} />
-                            <Text style={styles.liveGpsText}>
-                              距你当前位置 {formatDistanceShort(liveStop.straightMeters)} · 步行约{' '}
-                              {liveStop.walkSteps.toLocaleString()} 步（{liveStop.walkMinutes} 分钟）
-                            </Text>
+                    <Pressable
+                      onPress={() => onOpenDetail(stop)}
+                      style={[styles.stopCard, done && styles.stopCardDone]}
+                    >
+                      <View style={styles.stopTop}>
+                        {stop.imageUrl ? (
+                          <Image source={{ uri: stop.imageUrl }} style={styles.stopThumb} resizeMode="cover" />
+                        ) : (
+                          <View style={[styles.orderDot, { backgroundColor: isFood ? theme.colors.food : theme.colors.spot }]}>
+                            <Text style={styles.orderText}>{stop.order}</Text>
                           </View>
-                        );
-                      })()
-                    ) : null}
+                        )}
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.timeText}>
+                            第 {stop.order} 站 · {stop.arrivalTime} - {stop.departureTime}
+                          </Text>
+                          <Text style={styles.stopName} numberOfLines={1}>{stop.name}</Text>
+                        </View>
 
-                    {/* Multi-Modal Travel Options Comparison (Walk / Subway / Drive) */}
-                    {stop.travelOptions && stop.travelOptions.length > 0 ? (
-                      <View style={styles.multiModalRow}>
-                        {stop.travelOptions.map((opt) => (
-                          <Pressable
-                            key={opt.mode}
-                            style={[styles.multiModalPill, opt.recommended && styles.multiModalPillRec]}
-                            onPress={(e) => {
-                              e.stopPropagation();
-                              openAmapNavigation(stop.lat, stop.lng, stop.name, opt.mode, gpsOrigin);
-                            }}
-                          >
-                            <Ionicons
-                              name={
-                                opt.mode === 'walk'
-                                  ? 'walk-outline'
-                                  : opt.mode === 'subway'
-                                  ? 'subway-outline'
-                                  : 'car-outline'
-                              }
-                              size={11}
-                              color={opt.recommended ? theme.colors.accent : theme.colors.inkSecondary}
-                            />
-                            <Text
-                              style={[
-                                styles.multiModalText,
-                                opt.recommended && styles.multiModalTextRec,
-                              ]}
-                              numberOfLines={1}
+                        {/* Compact reorder arrows */}
+                        {plan.stops.length > 1 ? (
+                          <View style={styles.reorderGroup}>
+                            <Pressable
+                              hitSlop={4}
+                              disabled={stopIdx === 0}
+                              style={[styles.reorderBtn, stopIdx === 0 && styles.reorderBtnDisabled]}
+                              onPress={(e) => {
+                                e.stopPropagation();
+                                onMoveStop(stop.id, 'up');
+                              }}
                             >
-                              {opt.label} {opt.durationMinutes}分
-                              {opt.mode === 'walk' ? `/${opt.walkSteps}步` : ''}
-                            </Text>
-                          </Pressable>
-                        ))}
-                      </View>
-                    ) : null}
+                              <Ionicons name="chevron-up" size={14} color={theme.colors.inkSecondary} />
+                            </Pressable>
+                            <Pressable
+                              hitSlop={4}
+                              disabled={stopIdx === plan.stops.length - 1}
+                              style={[
+                                styles.reorderBtn,
+                                stopIdx === plan.stops.length - 1 && styles.reorderBtnDisabled,
+                              ]}
+                              onPress={(e) => {
+                                e.stopPropagation();
+                                onMoveStop(stop.id, 'down');
+                              }}
+                            >
+                              <Ionicons name="chevron-down" size={14} color={theme.colors.inkSecondary} />
+                            </Pressable>
+                          </View>
+                        ) : null}
 
-                    <View style={styles.stopBottom}>
-                      <Text style={styles.segSteps}>
-                        本段约 {stop.segmentTotalSteps.toLocaleString()} 步 · 点击查看详情
-                      </Text>
-                      <Pressable
-                        style={styles.navLink}
-                        onPress={(e) => {
-                          e.stopPropagation();
-                          openAmapNavigation(stop.lat, stop.lng, stop.name, stop.transitMode || 'walk', gpsOrigin);
-                        }}
-                      >
-                        <Ionicons name="navigate-outline" size={13} color={theme.colors.accent} />
-                        <Text style={styles.navLinkText}>
-                          {stop.transitMode === 'taxi'
-                            ? '高德驾车导航'
-                            : stop.needsSubway
-                            ? '高德地铁导航'
-                            : '高德步行导航'}
+                        <Pressable
+                          style={[styles.checkBtn, done && styles.checkBtnDone]}
+                          onPress={(e) => {
+                            e.stopPropagation();
+                            onToggleStopCompleted(stop.id);
+                          }}
+                        >
+                          <Ionicons name={done ? 'checkmark-circle' : 'ellipse-outline'} size={18} color={done ? theme.colors.spot : theme.colors.inkMuted} />
+                          <Text style={[styles.checkBtnText, done && styles.checkBtnTextDone]}>
+                            {autoDone ? '已自动打卡' : done ? '已打卡' : '打卡'}
+                          </Text>
+                        </Pressable>
+                      </View>
+
+                      {visitedBefore && !done ? (
+                        <View style={styles.prevVisitedBadge}>
+                          <Ionicons name="checkmark-done-outline" size={13} color={theme.colors.spot} />
+                          <Text style={styles.prevVisitedText}>
+                            历史足迹提示：这个地点你之前已去过（{formatVisitDateShort(visitedBefore.lastVisitedAt)}）
+                          </Text>
+                        </View>
+                      ) : null}
+
+                      <Text style={styles.highlightText}>✨ {stop.highlight}</Text>
+                      <Text style={styles.tipText}>💡 {stop.tip}</Text>
+
+                      {/* Live GPS distance & steps from user's current position */}
+                      {hasValidCoordinates(location) ? (
+                        (() => {
+                          const liveStop = computeLiveDistanceAndSteps(location, stop, strideCm, stop.distanceMeters);
+                          return (
+                            <View style={styles.liveGpsStrip}>
+                              <Ionicons name="locate-outline" size={12} color={theme.colors.accent} />
+                              <Text style={styles.liveGpsText}>
+                                距你当前位置 {formatDistanceShort(liveStop.straightMeters)} · 步行约{' '}
+                                {liveStop.walkSteps.toLocaleString()} 步（{liveStop.walkMinutes} 分钟）
+                              </Text>
+                            </View>
+                          );
+                        })()
+                      ) : null}
+
+                      <View style={styles.stopBottom}>
+                        <Text style={styles.segSteps}>
+                          本段约 {stop.segmentTotalSteps.toLocaleString()} 步 · 左滑更换/删除
                         </Text>
-                      </Pressable>
-                    </View>
-                  </Pressable>
+                        <Pressable
+                          style={styles.navLink}
+                          onPress={(e) => {
+                            e.stopPropagation();
+                            openAmapNavigation(stop.lat, stop.lng, stop.name, activeMode, gpsOrigin);
+                          }}
+                        >
+                          <Ionicons name="navigate-outline" size={13} color={theme.colors.accent} />
+                          <Text style={styles.navLinkText}>
+                            {activeMode === 'taxi'
+                              ? '高德驾车导航'
+                              : activeMode === 'subway'
+                              ? '高德地铁导航'
+                              : '高德步行导航'}
+                          </Text>
+                        </Pressable>
+                      </View>
+                    </Pressable>
+                  </SwipeableStopRow>
                 </View>
               );
             })}
+
+            {/* Add Custom Stop Button */}
+            <Pressable style={styles.addStopBtn} onPress={openAddModal}>
+              <Ionicons name="add-circle-outline" size={18} color={theme.colors.accent} />
+              <Text style={styles.addStopBtnText}>添加自定义站点（地图与步数将同步更新）</Text>
+            </Pressable>
           </View>
+
+          <StopPickerModal
+            visible={pickerVisible}
+            mode={pickerMode}
+            targetStopName={replaceTarget?.name}
+            city={plan.city || location.city}
+            location={location}
+            strideCm={strideCm}
+            existingStopIds={plan.stops.map((s) => s.id)}
+            candidatePois={candidatePois}
+            onSelectPoi={(poi) => {
+              if (pickerMode === 'replace' && replaceTarget) {
+                onReplaceStop(replaceTarget.id, poi);
+              } else {
+                onAddStop(poi);
+              }
+            }}
+            onClose={() => setPickerVisible(false)}
+          />
         </>
       ) : (
         <View style={styles.emptyBox}>
@@ -1037,6 +1234,141 @@ const styles = StyleSheet.create({
   walkRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, paddingLeft: 14, paddingVertical: 6 },
   walkLine: { width: 2.5, minHeight: 28, backgroundColor: theme.colors.accent, borderRadius: 2, marginTop: 2 },
   subwayLine: { backgroundColor: theme.colors.blue },
+  driveLine: { backgroundColor: '#0F766E' },
+  timelineHintRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 4,
+    paddingBottom: 2,
+  },
+  timelineHintText: {
+    flex: 1,
+    fontSize: 11.5,
+    color: theme.colors.inkMuted,
+    fontWeight: '600',
+  },
+  segmentModeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexWrap: 'wrap',
+  },
+  segmentModeBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: theme.radius.pill,
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  segmentModeBtnActive: {
+    backgroundColor: theme.colors.accent,
+    borderColor: theme.colors.accent,
+  },
+  segmentModeBtnSubway: {
+    backgroundColor: theme.colors.blue,
+    borderColor: theme.colors.blue,
+  },
+  segmentModeBtnDrive: {
+    backgroundColor: '#0F766E',
+    borderColor: '#0F766E',
+  },
+  segmentModeText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: theme.colors.inkSecondary,
+  },
+  segmentModeTextActive: {
+    color: '#fff',
+  },
+  congestionDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#EF4444',
+  },
+  driveCard: {
+    backgroundColor: '#F0FDFA',
+    borderRadius: theme.radius.md,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: '#CCFBF1',
+    gap: 6,
+  },
+  driveTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexWrap: 'wrap',
+  },
+  drivePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#0F766E',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: theme.radius.pill,
+  },
+  drivePillText: { color: '#fff', fontSize: 11.5, fontWeight: '800' },
+  trafficBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
+    borderRadius: theme.radius.pill,
+    borderWidth: 1,
+  },
+  trafficDot: { width: 6, height: 6, borderRadius: 3 },
+  trafficText: { fontSize: 11, fontWeight: '800' },
+  driveMetaChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#fff',
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  driveMetaText: { fontSize: 11, fontWeight: '700', color: '#0F766E' },
+  reorderGroup: {
+    flexDirection: 'column',
+    gap: 2,
+  },
+  reorderBtn: {
+    width: 24,
+    height: 18,
+    borderRadius: 5,
+    backgroundColor: theme.colors.bg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  reorderBtnDisabled: {
+    opacity: 0.3,
+  },
+  addStopBtn: {
+    marginTop: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 12,
+    borderRadius: theme.radius.md,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: theme.colors.accent,
+    backgroundColor: theme.colors.accentSoft,
+  },
+  addStopBtnText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: theme.colors.accent,
+  },
   walkChip: {
     flexDirection: 'row',
     alignItems: 'center',

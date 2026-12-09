@@ -62,6 +62,7 @@ function buildMapHtml(origin: { lat: number; lng: number }, stops: PlanStop[]) {
       lat: s.lat,
       lng: s.lng,
       category: s.category,
+      transitMode: s.transitMode || (s.needsSubway ? 'subway' : 'walk'),
       needsSubway: Boolean(s.needsSubway),
     }))
   );
@@ -119,12 +120,14 @@ function buildMapHtml(origin: { lat: number; lng: number }, stops: PlanStop[]) {
       const curr = [s.lat, s.lng];
       bounds.push(curr);
 
-      // Dashed blue line for subway/taxi segments; solid terracotta line for walking segments
+      // Color-code polylines by per-stop travel mode: walk (solid terracotta), subway (dashed blue), drive/taxi (dashed teal)
+      const isDrive = s.transitMode === 'taxi';
+      const isSubway = s.transitMode === 'subway' || (!s.transitMode && s.needsSubway);
       L.polyline([prev, curr], {
-        color: s.needsSubway ? '#2563EB' : '#C85A32',
+        color: isDrive ? '#0F766E' : isSubway ? '#2563EB' : '#C85A32',
         weight: 4,
         opacity: 0.9,
-        dashArray: s.needsSubway ? '7, 7' : null
+        dashArray: isDrive || isSubway ? '7, 7' : null
       }).addTo(map);
 
       const icon = L.divIcon({
@@ -152,6 +155,17 @@ function buildMapHtml(origin: { lat: number; lng: number }, stops: PlanStop[]) {
  */
 export function RouteMapCard({ origin, stops }: Props) {
   const html = useMemo(() => buildMapHtml(origin, stops), [origin, stops]);
+  const mapKey = useMemo(
+    () =>
+      `${origin.lat.toFixed(4)},${origin.lng.toFixed(4)}|` +
+      stops
+        .map(
+          (s) =>
+            `${s.order}:${s.id}:${s.lat.toFixed(4)},${s.lng.toFixed(4)}:${s.transitMode || (s.needsSubway ? 'subway' : 'walk')}`
+        )
+        .join('|'),
+    [origin.lat, origin.lng, stops]
+  );
   if (!stops.length) return null;
 
   return (
@@ -165,6 +179,7 @@ export function RouteMapCard({ origin, stops }: Props) {
 
       <View style={styles.mapFrame}>
         <WebView
+          key={mapKey}
           originWhitelist={['*']}
           source={{ html }}
           style={styles.webview}
@@ -178,11 +193,15 @@ export function RouteMapCard({ origin, stops }: Props) {
       <View style={styles.legend}>
         <View style={styles.legendItem}>
           <View style={[styles.legendLine, { backgroundColor: theme.colors.accent }]} />
-          <Text style={styles.legendText}>直接步行</Text>
+          <Text style={styles.legendText}>步行</Text>
         </View>
         <View style={styles.legendItem}>
           <View style={[styles.legendLine, { backgroundColor: theme.colors.blue }]} />
-          <Text style={styles.legendText}>地铁/打车（虚线）</Text>
+          <Text style={styles.legendText}>地铁公交</Text>
+        </View>
+        <View style={styles.legendItem}>
+          <View style={[styles.legendLine, { backgroundColor: '#0F766E' }]} />
+          <Text style={styles.legendText}>开车自驾</Text>
         </View>
         <View style={styles.legendItem}>
           <View style={[styles.legendDot, { backgroundColor: theme.colors.spot }]} />

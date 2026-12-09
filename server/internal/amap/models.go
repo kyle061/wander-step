@@ -85,10 +85,14 @@ type WalkingSegment struct {
 }
 
 type DrivingSegment struct {
-	DistanceMeters  int    `json:"distanceMeters"`
-	DurationMinutes int    `json:"durationMinutes"`
-	TollYuan        int    `json:"tollYuan"`
-	Source          string `json:"source"`
+	DistanceMeters   int    `json:"distanceMeters"`
+	DurationMinutes  int    `json:"durationMinutes"`
+	TollYuan         int    `json:"tollYuan"`
+	TrafficLights    int    `json:"trafficLights"`
+	TrafficStatus    string `json:"trafficStatus"` // "畅通" | "缓行" | "拥堵" | "严重拥堵" | "未知"
+	CongestionMeters int    `json:"congestionMeters"`
+	TrafficAdvice    string `json:"trafficAdvice"`
+	Source           string `json:"source"`
 }
 
 type TransitLegDetail struct {

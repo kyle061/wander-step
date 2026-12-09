@@ -39,9 +39,11 @@ import {
   registerAutoBackgroundSync,
   removeLocalPlan,
   removeVisitedSpotLocal,
+  saveLocalActiveSession,
   saveLocalPlan,
   saveLocalStrideCm,
 } from './src/services/cloudSyncService';
+import { createPlanStopFromPoi, rebuildPlanAfterMutation } from './src/utils/planEditor';
 import {
   calibratePersonalStride,
   createDefaultStrideProfile,
@@ -851,6 +853,158 @@ function MainApp() {
     [plan, activeSession, location.city, location.district, location.isSimulated, location.lat, location.lng]
   );
 
+  const syncMutatedPlan = useCallback(
+    async (nextPlan: RoutePlan) => {
+      setPlan(nextPlan);
+      const validIds = new Set(nextPlan.stops.map((s) => s.id));
+      const nextCompleted = completedStopIds.filter((id) => validIds.has(id));
+      if (nextCompleted.length !== completedStopIds.length) {
+        setCompletedStopIds(nextCompleted);
+      }
+
+      // If this plan is already saved locally, keep the saved copy in sync
+      if (savedPlans.some((p) => p.id === nextPlan.id)) {
+        saveLocalPlan(nextPlan)
+          .then(setSavedPlans)
+          .catch(() => {});
+      }
+
+      // If this plan is currently active, keep activeSession & Fluid Cloud live display in sync
+      if (activeSession?.isActive && activeSession.planId === nextPlan.id) {
+        const updatedSession: ActiveRouteSession = {
+          ...activeSession,
+          plan: nextPlan,
+          completedStopIds: nextCompleted,
+        };
+        setActiveSession(updatedSession);
+        await saveLocalActiveSession(updatedSession).catch(() => {});
+        refreshBackgroundLiveDisplay(
+          stepsRef.current,
+          hasValidCoordinates(locationRef.current)
+            ? { lat: locationRef.current.lat, lng: locationRef.current.lng }
+            : undefined
+        ).catch(() => {});
+      }
+    },
+    [completedStopIds, savedPlans, activeSession]
+  );
+
+  const handleRemoveStop = useCallback(
+    (stopId: string) => {
+      if (!plan) return;
+      if (plan.stops.length <= 1) {
+        Alert.alert('至少保留 1 站', '路线至少需要保留一个目的地，可以先添加或更换其他地点。');
+        return;
+      }
+      const idx = plan.stops.findIndex((s) => s.id === stopId);
+      if (idx < 0) return;
+      const remaining = plan.stops.filter((s) => s.id !== stopId);
+      const nextPlan = rebuildPlanAfterMutation(
+        plan,
+        remaining,
+        { lat: location.lat, lng: location.lng },
+        strideCm,
+        idx
+      );
+      syncMutatedPlan(nextPlan);
+    },
+    [plan, location.lat, location.lng, strideCm, syncMutatedPlan]
+  );
+
+  const handleReplaceStop = useCallback(
+    (stopId: string, newPoi: Poi) => {
+      if (!plan) return;
+      const idx = plan.stops.findIndex((s) => s.id === stopId);
+      if (idx < 0) return;
+      const prevPoint =
+        idx === 0
+          ? { lat: location.lat, lng: location.lng }
+          : { lat: plan.stops[idx - 1].lat, lng: plan.stops[idx - 1].lng };
+      const replacement = createPlanStopFromPoi(newPoi, idx + 1, prevPoint, strideCm);
+      const nextStops = [...plan.stops];
+      nextStops[idx] = replacement;
+      const nextPlan = rebuildPlanAfterMutation(
+        plan,
+        nextStops,
+        { lat: location.lat, lng: location.lng },
+        strideCm,
+        idx
+      );
+      syncMutatedPlan(nextPlan);
+    },
+    [plan, location.lat, location.lng, strideCm, syncMutatedPlan]
+  );
+
+  const handleAddStop = useCallback(
+    (newPoi: Poi) => {
+      if (!plan) return;
+      if (plan.stops.some((s) => s.id === newPoi.id)) return;
+      const lastStop = plan.stops[plan.stops.length - 1];
+      const prevPoint = lastStop
+        ? { lat: lastStop.lat, lng: lastStop.lng }
+        : { lat: location.lat, lng: location.lng };
+      const added = createPlanStopFromPoi(newPoi, plan.stops.length + 1, prevPoint, strideCm);
+      const nextStops = [...plan.stops, added];
+      const nextPlan = rebuildPlanAfterMutation(
+        plan,
+        nextStops,
+        { lat: location.lat, lng: location.lng },
+        strideCm,
+        plan.stops.length
+      );
+      syncMutatedPlan(nextPlan);
+    },
+    [plan, location.lat, location.lng, strideCm, syncMutatedPlan]
+  );
+
+  const handleMoveStop = useCallback(
+    (stopId: string, direction: 'up' | 'down') => {
+      if (!plan) return;
+      const idx = plan.stops.findIndex((s) => s.id === stopId);
+      if (idx < 0) return;
+      const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+      if (targetIdx < 0 || targetIdx >= plan.stops.length) return;
+      const nextStops = [...plan.stops];
+      const [moved] = nextStops.splice(idx, 1);
+      nextStops.splice(targetIdx, 0, moved);
+      const nextPlan = rebuildPlanAfterMutation(
+        plan,
+        nextStops,
+        { lat: location.lat, lng: location.lng },
+        strideCm,
+        Math.min(idx, targetIdx)
+      );
+      syncMutatedPlan(nextPlan);
+    },
+    [plan, location.lat, location.lng, strideCm, syncMutatedPlan]
+  );
+
+  const handleSelectStopTravelMode = useCallback(
+    (stopId: string, mode: 'walk' | 'subway' | 'taxi') => {
+      if (!plan) return;
+      const nextStops = plan.stops.map((s) => {
+        if (s.id !== stopId) return s;
+        const opt = s.travelOptions?.find((o) => o.mode === mode);
+        return {
+          ...s,
+          transitMode: mode,
+          needsSubway: mode === 'subway',
+          walkFromPrevMinutes: opt ? opt.durationMinutes : s.walkFromPrevMinutes,
+          walkFromPrevSteps: opt ? opt.walkSteps : s.walkFromPrevSteps,
+        };
+      });
+      const nextPlan = rebuildPlanAfterMutation(
+        plan,
+        nextStops,
+        { lat: location.lat, lng: location.lng },
+        strideCm,
+        nextStops.length // preserve existing backend traffic/transit details on all stops
+      );
+      syncMutatedPlan(nextPlan);
+    },
+    [plan, location.lat, location.lng, strideCm, syncMutatedPlan]
+  );
+
   const handleToggleVisitedPoi = useCallback(
     async (poi: Poi) => {
       const existing = findVisitedSpotMatch(poi, visitedSpots, location.city);
@@ -983,6 +1137,12 @@ function MainApp() {
             onStopRoute={handleStopRoute}
             onToggleStopCompleted={handleToggleStopCompleted}
             onOpenDetail={setDetailPoi}
+            candidatePois={pois}
+            onRemoveStop={handleRemoveStop}
+            onReplaceStop={handleReplaceStop}
+            onAddStop={handleAddStop}
+            onMoveStop={handleMoveStop}
+            onSelectStopTravelMode={handleSelectStopTravelMode}
           />
         )}
         {activeTab === 'profile' && (

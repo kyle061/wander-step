@@ -28,6 +28,7 @@ export function RouteProgressTrack({
 }: Props) {
   const pulseAnim = useRef(new Animated.Value(0)).current;
   const bounceAnim = useRef(new Animated.Value(0)).current;
+  const swayAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
     const flow = Animated.loop(
@@ -41,26 +42,44 @@ export function RouteProgressTrack({
     const bounce = Animated.loop(
       Animated.sequence([
         Animated.timing(bounceAnim, {
-          toValue: -4,
-          duration: 520,
+          toValue: -4.5,
+          duration: 380,
           easing: Easing.inOut(Easing.ease),
           useNativeDriver: true,
         }),
         Animated.timing(bounceAnim, {
           toValue: 0,
-          duration: 520,
+          duration: 380,
           easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+      ])
+    );
+    const sway = Animated.loop(
+      Animated.sequence([
+        Animated.timing(swayAnim, {
+          toValue: 1,
+          duration: 420,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+        }),
+        Animated.timing(swayAnim, {
+          toValue: -1,
+          duration: 420,
+          easing: Easing.inOut(Easing.sin),
           useNativeDriver: true,
         }),
       ])
     );
     flow.start();
     bounce.start();
+    sway.start();
     return () => {
       flow.stop();
       bounce.stop();
+      sway.stop();
     };
-  }, [pulseAnim, bounceAnim]);
+  }, [pulseAnim, bounceAnim, swayAnim]);
 
   const completedSet = useMemo(() => new Set(completedStopIds), [completedStopIds]);
   const totalStops = stops.length;
@@ -117,33 +136,51 @@ export function RouteProgressTrack({
         </View>
       </View>
 
-      {/* Cartoon Traveler Avatar Track */}
+      {/* Hand-Drawn Line Puppy ("线条小狗 小白") Avatar Track */}
       <View style={styles.avatarLane}>
         <Animated.View
           style={[
             styles.avatarWrap,
             {
               left: `${avatarLeftPct}%`,
-              transform: [{ translateX: -18 }, { translateY: bounceAnim }],
+              transform: [
+                { translateX: -20 },
+                { translateY: bounceAnim },
+                {
+                  rotate: swayAnim.interpolate({
+                    inputRange: [-1, 1],
+                    outputRange: ['-7deg', '7deg'],
+                  }),
+                },
+              ],
             },
           ]}
         >
-          {/* Cute Personal Cartoon Traveler Character */}
-          <View style={styles.cartoonBody}>
-            <View style={styles.cartoonCap} />
-            <View style={styles.cartoonFace}>
-              <View style={styles.eyeRow}>
-                <View style={styles.eye} />
-                <View style={styles.eye} />
+          {/* Cute Line Puppy Xiaobai (纯白团子 + 粗黑手绘描边 + 圆圆竖耳 + 挥手小短爪) */}
+          <View style={styles.puppyStage}>
+            {/* Left & Right Upright Rounded Ears */}
+            <View style={styles.puppyEarLeft} />
+            <View style={styles.puppyEarRight} />
+            {/* Raised Stubby Waving Arms */}
+            <View style={styles.puppyArmLeft} />
+            <View style={styles.puppyArmRight} />
+            {/* Chubby Pure-White Marshmallow Body */}
+            <View style={styles.puppyBody}>
+              <View style={styles.puppyEyesRow}>
+                <View style={styles.puppyEyeDot} />
+                <View style={styles.puppyNoseDot} />
+                <View style={styles.puppyEyeDot} />
               </View>
-              <View style={styles.cheekRow}>
-                <View style={styles.cheek} />
-                <View style={styles.smile} />
-                <View style={styles.cheek} />
+              <View style={styles.puppyMouthRow}>
+                <View style={styles.puppyBlush} />
+                <Text style={styles.puppyMouth}>ω</Text>
+                <View style={styles.puppyBlush} />
               </View>
             </View>
-            <View style={styles.cartoonShirt}>
-              <Ionicons name="compass" size={8} color="#FDE68A" />
+            {/* Tiny Stubby Feet */}
+            <View style={styles.puppyFeetRow}>
+              <View style={styles.puppyFoot} />
+              <View style={styles.puppyFoot} />
             </View>
           </View>
           <View style={styles.avatarShadow} />
@@ -300,7 +337,7 @@ const styles = StyleSheet.create({
   },
   pctBadgeText: { color: '#7DD3FC', fontSize: 11, fontWeight: '800' },
   avatarLane: {
-    height: 40,
+    height: 46,
     position: 'relative',
     marginTop: 2,
   },
@@ -308,60 +345,134 @@ const styles = StyleSheet.create({
     position: 'absolute',
     bottom: 0,
     alignItems: 'center',
-    width: 36,
+    width: 40,
   },
-  cartoonBody: {
+  puppyStage: {
+    width: 38,
+    height: 36,
     alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
   },
-  cartoonCap: {
-    width: 18,
-    height: 6,
-    borderTopLeftRadius: 8,
-    borderTopRightRadius: 8,
-    backgroundColor: theme.colors.accent,
-    marginBottom: -2,
+  puppyEarLeft: {
+    position: 'absolute',
+    top: 0,
+    left: 5,
+    width: 9,
+    height: 12,
+    borderRadius: 5,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 2,
+    borderColor: '#18181B',
+    transform: [{ rotate: '-24deg' }],
+  },
+  puppyEarRight: {
+    position: 'absolute',
+    top: 0,
+    right: 5,
+    width: 9,
+    height: 12,
+    borderRadius: 5,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 2,
+    borderColor: '#18181B',
+    transform: [{ rotate: '24deg' }],
+  },
+  puppyArmLeft: {
+    position: 'absolute',
+    top: 15,
+    left: 1,
+    width: 9,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 2,
+    borderColor: '#18181B',
+    transform: [{ rotate: '-28deg' }],
+  },
+  puppyArmRight: {
+    position: 'absolute',
+    top: 15,
+    right: 1,
+    width: 9,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 2,
+    borderColor: '#18181B',
+    transform: [{ rotate: '28deg' }],
+  },
+  puppyBody: {
+    width: 26,
+    height: 27,
+    borderRadius: 11,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 2.2,
+    borderColor: '#18181B',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 5,
     zIndex: 2,
   },
-  cartoonFace: {
-    width: 20,
-    height: 18,
-    borderRadius: 10,
-    backgroundColor: '#FDE6C4',
+  puppyEyesRow: {
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.65)',
-    gap: 2,
+    gap: 4.5,
+    marginTop: -2,
   },
-  eyeRow: { flexDirection: 'row', gap: 5, marginTop: 2 },
-  eye: { width: 2.5, height: 2.5, borderRadius: 1.5, backgroundColor: '#1E293B' },
-  cheekRow: { flexDirection: 'row', alignItems: 'center', gap: 2 },
-  cheek: { width: 3, height: 2, borderRadius: 1, backgroundColor: '#FDA4AF' },
-  smile: {
-    width: 4,
+  puppyEyeDot: {
+    width: 2.8,
+    height: 2.8,
+    borderRadius: 1.5,
+    backgroundColor: '#18181B',
+  },
+  puppyNoseDot: {
+    width: 2.6,
     height: 2,
-    borderBottomLeftRadius: 2,
-    borderBottomRightRadius: 2,
-    backgroundColor: '#C85A32',
+    borderRadius: 1.5,
+    backgroundColor: '#18181B',
+    marginTop: 2,
   },
-  cartoonShirt: {
-    width: 18,
-    height: 11,
-    borderTopLeftRadius: 6,
-    borderTopRightRadius: 6,
-    borderBottomLeftRadius: 4,
-    borderBottomRightRadius: 4,
-    backgroundColor: '#2563EB',
+  puppyMouthRow: {
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: -1,
+    gap: 2,
+    marginTop: -2,
+  },
+  puppyBlush: {
+    width: 4,
+    height: 2.2,
+    borderRadius: 1.5,
+    backgroundColor: 'rgba(251, 113, 133, 0.72)',
+  },
+  puppyMouth: {
+    fontSize: 8,
+    fontWeight: '900',
+    color: '#18181B',
+    lineHeight: 9,
+  },
+  puppyFeetRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: -3,
+    zIndex: 1,
+  },
+  puppyFoot: {
+    width: 7,
+    height: 5,
+    borderRadius: 3,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1.8,
+    borderColor: '#18181B',
   },
   avatarShadow: {
-    width: 16,
-    height: 3,
+    width: 20,
+    height: 3.5,
     borderRadius: 2,
-    backgroundColor: 'rgba(56, 189, 248, 0.45)',
-    marginTop: 2,
+    backgroundColor: 'rgba(56, 189, 248, 0.42)',
+    marginTop: 1,
   },
   trackWrap: {
     flexDirection: 'row',

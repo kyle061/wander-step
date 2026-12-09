@@ -4,7 +4,9 @@ export type PoiSortMode = 'default' | 'rating' | 'popular';
 
 export type IntensityMode = 'high' | 'balanced' | 'relaxed' | 'foodie';
 
-export type TravelMode = 'auto' | 'walk' | 'transit' | 'drive';
+export type TravelMode = 'auto' | 'walk' | 'transit' | 'drive' | 'roadtrip';
+
+export type MealMode = 'auto' | 'none' | 'one_meal' | 'foodie';
 
 export interface TravelOption {
   mode: 'walk' | 'subway' | 'taxi';
@@ -171,6 +173,8 @@ export interface RoutePlan {
   intensity: IntensityMode;
   intensityLabel: string;
   travelMode?: TravelMode;
+  mealMode?: MealMode;
+  isRoadTrip?: boolean;
   departureDate?: string;
   weatherButler?: TravelButlerReport | null;
   aiPowered: boolean;

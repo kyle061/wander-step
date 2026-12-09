@@ -14,6 +14,7 @@ import {
   ActiveRouteSession,
   IntensityMode,
   LocationInfo,
+  MealMode,
   Poi,
   RoutePlan,
   TravelButlerReport,
@@ -36,6 +37,7 @@ interface Props {
   strideCm: number;
   intensity: IntensityMode;
   travelMode: TravelMode;
+  mealMode: MealMode;
   departureDate: string;
   weatherButler: TravelButlerReport | null;
   loadingButler: boolean;
@@ -53,6 +55,7 @@ interface Props {
   currentSteps: number;
   onChangeIntensity: (mode: IntensityMode) => void;
   onChangeTravelMode: (mode: TravelMode) => void;
+  onChangeMealMode: (mode: MealMode) => void;
   onChangeDepartureDate: (date: string) => void;
   onChangePreference: (val: string) => void;
   onGeneratePlan: () => void;
@@ -73,6 +76,18 @@ const TRAVEL_MODE_OPTIONS: {
   { id: 'walk', label: '纯步行', icon: 'walk-outline' },
   { id: 'transit', label: '地铁公交', icon: 'subway-outline' },
   { id: 'drive', label: '开车自驾', icon: 'car-outline' },
+  { id: 'roadtrip', label: '高速沿途', icon: 'map-outline' },
+];
+
+const MEAL_MODE_OPTIONS: {
+  id: MealMode;
+  label: string;
+  icon: keyof typeof Ionicons.glyphMap;
+}[] = [
+  { id: 'auto', label: '景食均衡', icon: 'restaurant-outline' },
+  { id: 'none', label: '纯玩不含餐', icon: 'compass-outline' },
+  { id: 'one_meal', label: '中途吃一顿', icon: 'fast-food-outline' },
+  { id: 'foodie', label: '美食为主', icon: 'flame-outline' },
 ];
 
 const INTENSITY_OPTIONS: {
@@ -117,6 +132,7 @@ export function PlannerScreen({
   strideCm,
   intensity,
   travelMode,
+  mealMode,
   departureDate,
   weatherButler,
   loadingButler,
@@ -134,6 +150,7 @@ export function PlannerScreen({
   currentSteps,
   onChangeIntensity,
   onChangeTravelMode,
+  onChangeMealMode,
   onChangeDepartureDate,
   onChangePreference,
   onGeneratePlan,
@@ -215,6 +232,30 @@ export function PlannerScreen({
           })}
         </View>
 
+        {/* Meal Arrangement Selector */}
+        <Text style={styles.subGroupLabel}>用餐安排</Text>
+        <View style={styles.travelModeRow}>
+          {MEAL_MODE_OPTIONS.map((opt) => {
+            const active = mealMode === opt.id;
+            return (
+              <Pressable
+                key={opt.id}
+                onPress={() => onChangeMealMode(opt.id)}
+                style={[styles.travelModeChip, active && styles.mealModeChipActive]}
+              >
+                <Ionicons
+                  name={opt.icon}
+                  size={13}
+                  color={active ? '#fff' : theme.colors.accent}
+                />
+                <Text style={[styles.travelModeText, active && styles.travelModeTextActive]}>
+                  {opt.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
         <View style={styles.modeGrid}>
           {INTENSITY_OPTIONS.map((opt) => {
             const active = intensity === opt.id;
@@ -243,7 +284,7 @@ export function PlannerScreen({
           style={styles.input}
           value={userPreference}
           onChangeText={onChangePreference}
-          placeholder="补充需求（可选）：如「不吃太辣、下午想喝茶拍照、带老人」"
+          placeholder="如：「热门景区+中途吃一顿」或「从杭州走高速去广东沿途美食攻略」"
           placeholderTextColor={theme.colors.inkMuted}
         />
 
@@ -711,6 +752,16 @@ const styles = StyleSheet.create({
   travelModeChipActive: {
     backgroundColor: theme.colors.ink,
     borderColor: theme.colors.ink,
+  },
+  mealModeChipActive: {
+    backgroundColor: theme.colors.accent,
+    borderColor: theme.colors.accent,
+  },
+  subGroupLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: theme.colors.inkSecondary,
+    marginTop: 2,
   },
   travelModeText: { fontSize: 12, fontWeight: '700', color: theme.colors.inkSecondary },
   travelModeTextActive: { color: '#fff' },

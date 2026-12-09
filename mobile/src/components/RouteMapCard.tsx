@@ -154,8 +154,6 @@ export function RouteMapCard({ origin, stops }: Props) {
   const html = useMemo(() => buildMapHtml(origin, stops), [origin, stops]);
   if (!stops.length) return null;
 
-  const firstStop = stops[0];
-
   return (
     <View style={styles.card}>
       <View style={styles.header}>
@@ -163,22 +161,6 @@ export function RouteMapCard({ origin, stops }: Props) {
           <Ionicons name="map" size={16} color={theme.colors.accent} />
           <Text style={styles.title}>实时路线地图（可双指缩放）</Text>
         </View>
-        <Pressable
-          style={styles.navBtn}
-          onPress={() =>
-            openAmapNavigation(
-              firstStop.lat,
-              firstStop.lng,
-              firstStop.name,
-              firstStop.transitMode || 'walk'
-            )
-          }
-        >
-          <Ionicons name="navigate-outline" size={13} color="#fff" />
-          <Text style={styles.navBtnText}>
-            {firstStop.needsSubway ? '高德地铁导航第 1 站' : '高德步行导航第 1 站'}
-          </Text>
-        </Pressable>
       </View>
 
       <View style={styles.mapFrame}>

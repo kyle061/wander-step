@@ -7,6 +7,7 @@ import {
   CloudSyncState,
   DailyStepRecord,
   IntensityMode,
+  MealMode,
   Poi,
   PoiMythSection,
   PoiPopularity,
@@ -187,6 +188,7 @@ export async function createRoutePlan(body: {
   city?: string;
   intensity: IntensityMode;
   travelMode?: TravelMode;
+  mealMode?: MealMode;
   departureDate?: string;
   selectedPoiIds: string[];
   userPreference?: string;

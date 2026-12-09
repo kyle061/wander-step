@@ -12,6 +12,7 @@ import {
   AppReleaseInfo,
   ClientConfig,
   IntensityMode,
+  MealMode,
   Poi,
   PoiSortMode,
   RoutePlan,
@@ -120,6 +121,7 @@ function MainApp() {
 
   const [intensity, setIntensity] = useState<IntensityMode>('balanced');
   const [travelMode, setTravelMode] = useState<TravelMode>('auto');
+  const [mealMode, setMealMode] = useState<MealMode>('auto');
   const [departureDate, setDepartureDate] = useState<string>(
     () => buildDepartureDateOptions(1)[0]?.date || new Date().toISOString().slice(0, 10)
   );
@@ -686,6 +688,7 @@ function MainApp() {
         city: location.city,
         intensity,
         travelMode,
+        mealMode,
         departureDate,
         selectedPoiIds,
         userPreference,
@@ -709,6 +712,7 @@ function MainApp() {
     location.city,
     intensity,
     travelMode,
+    mealMode,
     departureDate,
     selectedPoiIds,
     userPreference,
@@ -951,6 +955,7 @@ function MainApp() {
             strideCm={strideCm}
             intensity={intensity}
             travelMode={travelMode}
+            mealMode={mealMode}
             departureDate={departureDate}
             weatherButler={weatherButler}
             loadingButler={loadingButler}
@@ -968,6 +973,7 @@ function MainApp() {
             currentSteps={currentSteps}
             onChangeIntensity={setIntensity}
             onChangeTravelMode={setTravelMode}
+            onChangeMealMode={setMealMode}
             onChangeDepartureDate={setDepartureDate}
             onChangePreference={setUserPreference}
             onGeneratePlan={handleGeneratePlan}

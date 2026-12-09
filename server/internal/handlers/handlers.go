@@ -385,6 +385,7 @@ func (s *Server) handlePlan(w http.ResponseWriter, r *http.Request) {
 		Lng            float64    `json:"lng"`
 		Intensity      string     `json:"intensity"`
 		TravelMode     string     `json:"travelMode"`
+		MealMode       string     `json:"mealMode"`
 		DepartureDate  string     `json:"departureDate"`
 		SelectedPoiIDs []string   `json:"selectedPoiIds"`
 		UserPreference string     `json:"userPreference"`
@@ -441,6 +442,7 @@ func (s *Server) handlePlan(w http.ResponseWriter, r *http.Request) {
 		Pois:           pois,
 		Intensity:      intensity,
 		TravelMode:     body.TravelMode,
+		MealMode:       body.MealMode,
 		DepartureDate:  body.DepartureDate,
 		WeatherButler:  butlerReport,
 		SelectedPoiIDs: body.SelectedPoiIDs,

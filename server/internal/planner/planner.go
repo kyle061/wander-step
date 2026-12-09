@@ -107,6 +107,8 @@ type RoutePlan struct {
 	Intensity      string                      `json:"intensity"`
 	IntensityLabel string                      `json:"intensityLabel"`
 	TravelMode     string                      `json:"travelMode"`
+	MealMode       string                      `json:"mealMode,omitempty"`
+	IsRoadTrip     bool                        `json:"isRoadTrip,omitempty"`
 	DepartureDate  string                      `json:"departureDate,omitempty"`
 	WeatherButler  *weather.TravelButlerReport `json:"weatherButler,omitempty"`
 	AIPowered      bool                        `json:"aiPowered"`
@@ -122,7 +124,8 @@ type PlanRequest struct {
 	City           string
 	Pois           []amap.Poi
 	Intensity      string
-	TravelMode     string // "auto" | "walk" | "transit" | "drive"
+	TravelMode     string // "auto" | "walk" | "transit" | "drive" | "roadtrip"
+	MealMode       string // "auto" | "none" | "one_meal" | "foodie"
 	DepartureDate  string // "YYYY-MM-DD"
 	WeatherButler  *weather.TravelButlerReport
 	SelectedPoiIDs []string
@@ -170,6 +173,52 @@ type rawAIPlan struct {
 	Summary    string      `json:"summary"`
 	PaceAdvice string      `json:"paceAdvice"`
 	Stops      []rawAIStop `json:"stops"`
+}
+
+func detectRoadTripIntent(travelMode, userPref string) bool {
+	if travelMode == "roadtrip" {
+		return true
+	}
+	p := strings.TrimSpace(userPref)
+	if p == "" {
+		return false
+	}
+	roadKeywords := []string{"高速", "沿途", "跨城", "跨省", "自驾游", "开车去", "自驾去", "长途自驾", "服务区"}
+	for _, kw := range roadKeywords {
+		if strings.Contains(p, kw) {
+			return true
+		}
+	}
+	if strings.Contains(p, "从") && (strings.Contains(p, "去") || strings.Contains(p, "到")) &&
+		(strings.Contains(p, "开车") || strings.Contains(p, "自驾") || strings.Contains(p, "路过")) {
+		return true
+	}
+	return false
+}
+
+func resolveEffectiveMealMode(mealMode, intensity, userPref string) string {
+	p := strings.TrimSpace(userPref)
+	// Explicit natural-language intent overrides default
+	noFoodHints := []string{"不要吃", "不带吃", "不安排吃", "不吃饭", "纯玩", "只看景", "不要美食", "不含餐"}
+	for _, h := range noFoodHints {
+		if strings.Contains(p, h) {
+			return "none"
+		}
+	}
+	oneMealHints := []string{"一顿饭", "吃一顿", "一餐", "安排顿饭", "安排午饭", "安排晚饭"}
+	for _, h := range oneMealHints {
+		if strings.Contains(p, h) {
+			return "one_meal"
+		}
+	}
+	switch mealMode {
+	case "none", "one_meal", "foodie":
+		return mealMode
+	}
+	if intensity == "foodie" {
+		return "foodie"
+	}
+	return "auto"
 }
 
 func (s *Service) callAiFullPlanner(ctx context.Context, req PlanRequest, meta intensityMeta) (*rawAIPlan, error) {
@@ -222,21 +271,70 @@ func (s *Service) callAiFullPlanner(ctx context.Context, req PlanRequest, meta i
 		candidatesText = strings.Join(candParts, "；")
 	}
 
-	sysPrompt := "你是顶级中国城市旅行与美食路线规划师。\n核心原则：\n1. 必须严格、完整地执行用户的自定义要求（包括出发时间、想去的地点、想吃的菜系、排除项、同行人群等）。\n2. 优先挑选该城市公认的顶级热门景点与人气地标（5A/4A景区、著名博物馆、人气古镇/历史街区、网红打卡地）以及高分必吃榜/百年老字号口碑餐厅。\n3. 严禁挑选冷门小巷、普通小区公园、无名小店、景区售票处/入口/停车场/游客中心或普通快餐连锁。\n只输出合法的 JSON 对象，不要包含任何多余文字。"
-	if strings.TrimSpace(req.AIConfig.SystemPromptExtra) != "" {
-		sysPrompt += "\n" + strings.TrimSpace(req.AIConfig.SystemPromptExtra)
-	}
-
 	pref := strings.TrimSpace(req.UserPreference)
 	if pref == "" {
 		pref = "合理安排今日好玩又好吃的顺路行程"
 	}
+	isRoadTrip := detectRoadTripIntent(req.TravelMode, req.UserPreference)
+	effectiveMealMode := resolveEffectiveMealMode(req.MealMode, req.Intensity, req.UserPreference)
 
-	userPrompt := fmt.Sprintf(`城市：%s（用户当前坐标：%.4f, %.4f）
+	mealConstraint := "景食均衡搭配（热门景点与必吃美食顺路穿插）"
+	switch effectiveMealMode {
+	case "none":
+		mealConstraint = "【严格要求：纯玩不含餐】全部站点必须为热门景点/风景（category 全部填 attraction），严禁安排任何餐厅或吃饭点位！"
+	case "one_meal":
+		mealConstraint = "【严格要求：中途仅安排一顿饭】主体为热门景点/风景（attraction），只在行程最合适的正餐时间点穿插恰好 1 家当地高分口碑餐厅（food），不要安排多家餐厅！"
+	case "foodie":
+		mealConstraint = "以当地高分必吃榜/老字号美食为主轴（food 占 60%~70%），穿插少量顺路热门景点消食。"
+	}
+
+	var sysPrompt, userPrompt string
+	if isRoadTrip {
+		sysPrompt = "你是顶级中国跨省/跨城高速自驾沿途攻略大师。\n核心原则：\n1. 根据用户指定的起点、终点与高速走向（如从杭州经沪昆/长深/济广/大广高速前往广东），按真实地理顺序与高速沿线编排 5~7 个最值得下高速停留或顺路打卡的沿途热门城市/风景/地道美食站。\n2. 每个站点必须写清所在城市、下高速/停车是否方便、真实经纬度（中国境内），以及沿途特色风景或地道必吃美食。\n3. 严格遵守用户的用餐安排要求（不含餐/仅一顿饭/沿途美食攻略）。\n只输出合法的 JSON 对象，不要包含任何多余文字。"
+		userPrompt = fmt.Sprintf(`出发参考位置：%s（%.4f, %.4f）
+出行方式：跨城/跨省高速自驾沿途攻略
+用餐安排：%s
+【用户明确要求（最高优先级，必须严格满足）】：%s
+
+请按真实高速行进方向依次规划沿途站点，严格返回以下 JSON 格式：
+{
+  "title": "跨城自驾攻略标题(14字内)",
+  "summary": "概括高速路线走廊、沿途经过省份城市与核心亮点(60字内)",
+  "paceAdvice": "高速自驾休息、停车与时间分配建议(45字内)",
+  "stops": [
+    {
+      "name": "沿途城市+具体热门景点或地道美食名店",
+      "category": "attraction 或 food",
+      "arrivalTime": "Day1 11:30",
+      "departureTime": "Day1 13:00",
+      "stayMinutes": 90,
+      "rating": 4.8,
+      "avgPrice": 0,
+      "address": "省+市+区县详细地址（便于自驾导航）",
+      "lat": 28.95,
+      "lng": 118.87,
+      "tags": ["高速顺路", "沿途必打卡"],
+      "highlight": "为什么值得下高速停留/必吃招牌或绝美风景(30字内)",
+      "subwayLine": "",
+      "howToRide": "从上一站走哪条高速、约多少公里、驾车约几小时几分",
+      "rideMinutes": 120,
+      "walkMinutes": 5,
+      "transitAdvice": "下高速停车与避堵贴士(25字内)",
+      "tip": "实用自驾避坑或时间建议(25字内)"
+    }
+  ]
+}`, req.City, req.OriginLat, req.OriginLng, mealConstraint, pref)
+	} else {
+		sysPrompt = "你是顶级中国城市旅行与美食路线规划师。\n核心原则：\n1. 必须严格、完整地执行用户的自定义要求（包括出发时间、想去的地点、想吃的菜系、排除项、同行人群等）。\n2. 优先挑选该城市公认的顶级热门景点与人气地标（5A/4A景区、著名博物馆、人气古镇/历史街区、网红打卡地）以及高分必吃榜/百年老字号口碑餐厅。\n3. 严禁挑选冷门小巷、普通小区公园、无名小店、景区售票处/入口/停车场/游客中心或普通快餐连锁。\n4. 严格执行用户的用餐安排（纯玩不带吃的 / 中途仅吃一顿饭 / 景食均衡）。\n只输出合法的 JSON 对象，不要包含任何多余文字。"
+		if strings.TrimSpace(req.AIConfig.SystemPromptExtra) != "" {
+			sysPrompt += "\n" + strings.TrimSpace(req.AIConfig.SystemPromptExtra)
+		}
+		userPrompt = fmt.Sprintf(`城市：%s（用户当前坐标：%.4f, %.4f）
 强度模式：%s（建议 %d 站左右，%s）
+用餐安排：%s
 用户收藏必去点位：%s
 【用户明确要求（最高优先级，必须严格满足）】：%s
-周边参考点位（可选用，也可自行推荐更贴合用户要求的真实地点）：%s
+周边参考点位（可选用，也可自行推荐更贴合用户要求的真实热门地点）：%s
 
 请直接规划完整行程，严格返回以下 JSON 格式：
 {
@@ -265,7 +363,8 @@ func (s *Service) callAiFullPlanner(ctx context.Context, req PlanRequest, meta i
       "tip": "实用避坑或时间建议(25字内)"
     }
   ]
-}`, req.City, req.OriginLat, req.OriginLng, meta.Label, meta.MaxStops, meta.Subtitle, pinnedText, pref, candidatesText)
+}`, req.City, req.OriginLat, req.OriginLng, meta.Label, meta.MaxStops, meta.Subtitle, mealConstraint, pinnedText, pref, candidatesText)
+	}
 
 	temp := req.AIConfig.Temperature
 	if temp <= 0 {
@@ -393,7 +492,7 @@ func poiHotnessScore(p amap.Poi) float64 {
 	return score
 }
 
-func selectAndOrderLocal(originLat, originLng float64, pois []amap.Poi, intensity string, selectedIDs []string, meta intensityMeta) []workingStop {
+func selectAndOrderLocal(originLat, originLng float64, pois []amap.Poi, intensity string, mealMode string, selectedIDs []string, meta intensityMeta) []workingStop {
 	selSet := make(map[string]bool, len(selectedIDs))
 	for _, id := range selectedIDs {
 		selSet[id] = true
@@ -422,37 +521,64 @@ func selectAndOrderLocal(originLat, originLng float64, pois []amap.Poi, intensit
 		target = len(pinned)
 	}
 
-	wantFood := intensity == "foodie"
-	for len(chosen) < target && (len(foods) > 0 || len(spots) > 0) {
-		if intensity == "foodie" {
-			foodCnt := 0
-			for _, c := range chosen {
-				if c.Category == "food" {
-					foodCnt++
+	if mealMode == "none" {
+		// Pure sightseeing: fill exclusively with top scenic spots
+		for len(chosen) < target && len(spots) > 0 {
+			chosen = append(chosen, spots[0])
+			spots = spots[1:]
+		}
+	} else if mealMode == "one_meal" {
+		// Sightseeing + exactly 1 top restaurant placed naturally in the middle
+		foodAlready := 0
+		for _, c := range chosen {
+			if c.Category == "food" {
+				foodAlready++
+			}
+		}
+		needSpots := target - len(chosen)
+		if foodAlready == 0 && len(foods) > 0 && needSpots > 1 {
+			needSpots--
+		}
+		for i := 0; i < needSpots && len(spots) > 0; i++ {
+			chosen = append(chosen, spots[0])
+			spots = spots[1:]
+		}
+		if foodAlready == 0 && len(foods) > 0 && len(chosen) < target {
+			chosen = append(chosen, foods[0])
+		}
+	} else {
+		wantFood := mealMode == "foodie" || intensity == "foodie"
+		for len(chosen) < target && (len(foods) > 0 || len(spots) > 0) {
+			if mealMode == "foodie" || intensity == "foodie" {
+				foodCnt := 0
+				for _, c := range chosen {
+					if c.Category == "food" {
+						foodCnt++
+					}
 				}
+				if len(foods) > 0 && foodCnt < int(math.Ceil(float64(target)*0.7)) {
+					chosen = append(chosen, foods[0])
+					foods = foods[1:]
+				} else if len(spots) > 0 {
+					chosen = append(chosen, spots[0])
+					spots = spots[1:]
+				} else if len(foods) > 0 {
+					chosen = append(chosen, foods[0])
+					foods = foods[1:]
+				}
+			} else {
+				if wantFood && len(foods) > 0 {
+					chosen = append(chosen, foods[0])
+					foods = foods[1:]
+				} else if len(spots) > 0 {
+					chosen = append(chosen, spots[0])
+					spots = spots[1:]
+				} else if len(foods) > 0 {
+					chosen = append(chosen, foods[0])
+					foods = foods[1:]
+				}
+				wantFood = !wantFood
 			}
-			if len(foods) > 0 && foodCnt < int(math.Ceil(float64(target)*0.7)) {
-				chosen = append(chosen, foods[0])
-				foods = foods[1:]
-			} else if len(spots) > 0 {
-				chosen = append(chosen, spots[0])
-				spots = spots[1:]
-			} else if len(foods) > 0 {
-				chosen = append(chosen, foods[0])
-				foods = foods[1:]
-			}
-		} else {
-			if wantFood && len(foods) > 0 {
-				chosen = append(chosen, foods[0])
-				foods = foods[1:]
-			} else if len(spots) > 0 {
-				chosen = append(chosen, spots[0])
-				spots = spots[1:]
-			} else if len(foods) > 0 {
-				chosen = append(chosen, foods[0])
-				foods = foods[1:]
-			}
-			wantFood = !wantFood
 		}
 	}
 
@@ -524,10 +650,21 @@ func (s *Service) GenerateRoutePlan(ctx context.Context, req PlanRequest) RouteP
 		req.StrideCm = 72
 	}
 
+	isRoadTrip := detectRoadTripIntent(req.TravelMode, req.UserPreference)
+	effectiveMealMode := resolveEffectiveMealMode(req.MealMode, req.Intensity, req.UserPreference)
+
 	aiPowered := false
 	var aiErrPtr *string
 	title := fmt.Sprintf("%s · %s一日精华线", req.City, meta.Label)
 	summary := fmt.Sprintf("为您串联周边必吃美食与口碑景点，兼顾顺路程度与「%s」节奏。", meta.Label)
+	if isRoadTrip {
+		title = "跨城高速自驾沿途攻略"
+		summary = "为您按高速行进路线串联沿途热门城市风景与地道美食，适合自驾轻松打卡。"
+	} else if effectiveMealMode == "none" {
+		summary = fmt.Sprintf("纯玩不安排用餐，为您精选热门高分景点，兼顾顺路程度与「%s」节奏。", meta.Label)
+	} else if effectiveMealMode == "one_meal" {
+		summary = fmt.Sprintf("精选热门景点并在中途为您安排一顿地道口碑美食，张弛有度。")
+	}
 	paceAdvice := meta.PaceTips
 
 	var rawStops []workingStop
@@ -559,16 +696,32 @@ func (s *Service) GenerateRoutePlan(ctx context.Context, req PlanRequest) RouteP
 				cat = "food"
 			}
 			validCoord := st.Lat != 0 && st.Lng != 0 && math.Abs(st.Lat-req.OriginLat) < 2 && math.Abs(st.Lng-req.OriginLng) < 2
+			if isRoadTrip {
+				validCoord = st.Lat >= 18 && st.Lat <= 54 && st.Lng >= 73 && st.Lng <= 136
+			}
 			lat, lng := st.Lat, st.Lng
 			if hasMatch {
 				lat, lng = matched.Lat, matched.Lng
 			} else if !validCoord {
-				lat = req.OriginLat + float64(idx+1)*0.008
-				offsetLng := 0.008
-				if idx%2 == 1 {
-					offsetLng = -0.006
+				// For cross-city road trips, try geocoding the address/name so the map pin is accurate!
+				if isRoadTrip && (st.Address != "" || st.Name != "") {
+					geoQuery := st.Address
+					if geoQuery == "" {
+						geoQuery = st.Name
+					}
+					if loc, gErr := s.amapClient.GeocodeDestination(ctx, geoQuery, req.AmapKey); gErr == nil && loc.Lat != 0 && loc.Lng != 0 {
+						lat, lng = loc.Lat, loc.Lng
+						validCoord = true
+					}
 				}
-				lng = req.OriginLng + offsetLng
+				if !validCoord {
+					lat = req.OriginLat + float64(idx+1)*0.008
+					offsetLng := 0.008
+					if idx%2 == 1 {
+						offsetLng = -0.006
+					}
+					lng = req.OriginLng + offsetLng
+				}
 			}
 			photos := amap.BuildRealSearchImages(st.Name, req.City, cat)
 			if hasMatch && len(matched.Photos) > 0 {
@@ -658,7 +811,7 @@ func (s *Service) GenerateRoutePlan(ctx context.Context, req PlanRequest) RouteP
 	}
 
 	if len(rawStops) == 0 {
-		rawStops = selectAndOrderLocal(req.OriginLat, req.OriginLng, req.Pois, req.Intensity, req.SelectedPoiIDs, meta)
+		rawStops = selectAndOrderLocal(req.OriginLat, req.OriginLng, req.Pois, req.Intensity, effectiveMealMode, req.SelectedPoiIDs, meta)
 	}
 
 	// Fetch walking + transit + driving segments CONCURRENTLY across all stops!
@@ -668,7 +821,9 @@ func (s *Service) GenerateRoutePlan(ctx context.Context, req PlanRequest) RouteP
 		drive   amap.DrivingSegment
 	}
 	prefTravelMode := strings.TrimSpace(req.TravelMode)
-	if prefTravelMode != "walk" && prefTravelMode != "transit" && prefTravelMode != "drive" {
+	if isRoadTrip {
+		prefTravelMode = "drive"
+	} else if prefTravelMode != "walk" && prefTravelMode != "transit" && prefTravelMode != "drive" {
 		prefTravelMode = "auto"
 	}
 
@@ -962,6 +1117,8 @@ func (s *Service) GenerateRoutePlan(ctx context.Context, req PlanRequest) RouteP
 		Intensity:      meta.ID,
 		IntensityLabel: meta.Label,
 		TravelMode:     prefTravelMode,
+		MealMode:       effectiveMealMode,
+		IsRoadTrip:     isRoadTrip,
 		DepartureDate:  req.DepartureDate,
 		WeatherButler:  req.WeatherButler,
 		AIPowered:      aiPowered,

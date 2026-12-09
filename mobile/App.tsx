@@ -27,6 +27,7 @@ import {
   fetchNearby,
   fetchWeatherButler,
   geocodeDestination,
+  recalculatePlanSegments,
   reportPoiCompletion,
 } from './src/services/api';
 import {
@@ -889,6 +890,58 @@ function MainApp() {
     [completedStopIds, savedPlans, activeSession]
   );
 
+  const hydrateRealSegments = useCallback(
+    async (targetPlan: RoutePlan) => {
+      if (!targetPlan.stops.length || !hasValidCoordinates(locationRef.current)) return;
+      try {
+        const res = await recalculatePlanSegments({
+          originLat: locationRef.current.lat,
+          originLng: locationRef.current.lng,
+          city: targetPlan.city || locationRef.current.city,
+          strideCm,
+          stops: targetPlan.stops.map((s) => ({
+            id: s.id,
+            lat: s.lat,
+            lng: s.lng,
+            transitMode: s.transitMode || (s.needsSubway ? 'subway' : 'walk'),
+          })),
+        });
+        if (!res.segments?.length) return;
+        const byId = new Map(res.segments.map((seg) => [seg.id, seg]));
+        setPlan((current) => {
+          if (!current || current.id !== targetPlan.id) return current;
+          const hydratedStops = current.stops.map((s) => {
+            const seg = byId.get(s.id);
+            if (!seg) return s;
+            const activeMode = s.transitMode || (s.needsSubway ? 'subway' : 'walk');
+            const activeOpt = seg.travelOptions?.find((o) => o.mode === activeMode);
+            const walkSteps = activeOpt ? activeOpt.walkSteps : seg.walkFromPrevSteps;
+            const venueExploreSteps = s.venueExploreSteps || (s.category === 'food' ? 450 : 2200);
+            return {
+              ...s,
+              transitDetail: seg.transitDetail || s.transitDetail,
+              travelOptions: seg.travelOptions && seg.travelOptions.length > 0 ? seg.travelOptions : s.travelOptions,
+              walkFromPrevMeters: seg.walkFromPrevMeters || s.walkFromPrevMeters,
+              walkFromPrevMinutes: activeOpt ? activeOpt.durationMinutes : seg.walkFromPrevMinutes,
+              walkFromPrevSteps: walkSteps,
+              segmentTotalSteps: walkSteps + venueExploreSteps,
+            };
+          });
+          return rebuildPlanAfterMutation(
+            current,
+            hydratedStops,
+            { lat: locationRef.current.lat, lng: locationRef.current.lng },
+            strideCm,
+            hydratedStops.length
+          );
+        });
+      } catch {
+        // Keep optimistic local metrics if offline
+      }
+    },
+    [strideCm]
+  );
+
   const handleRemoveStop = useCallback(
     (stopId: string) => {
       if (!plan) return;
@@ -907,8 +960,9 @@ function MainApp() {
         idx
       );
       syncMutatedPlan(nextPlan);
+      hydrateRealSegments(nextPlan);
     },
-    [plan, location.lat, location.lng, strideCm, syncMutatedPlan]
+    [plan, location.lat, location.lng, strideCm, syncMutatedPlan, hydrateRealSegments]
   );
 
   const handleReplaceStop = useCallback(
@@ -931,8 +985,9 @@ function MainApp() {
         idx
       );
       syncMutatedPlan(nextPlan);
+      hydrateRealSegments(nextPlan);
     },
-    [plan, location.lat, location.lng, strideCm, syncMutatedPlan]
+    [plan, location.lat, location.lng, strideCm, syncMutatedPlan, hydrateRealSegments]
   );
 
   const handleAddStop = useCallback(
@@ -953,8 +1008,9 @@ function MainApp() {
         plan.stops.length
       );
       syncMutatedPlan(nextPlan);
+      hydrateRealSegments(nextPlan);
     },
-    [plan, location.lat, location.lng, strideCm, syncMutatedPlan]
+    [plan, location.lat, location.lng, strideCm, syncMutatedPlan, hydrateRealSegments]
   );
 
   const handleMoveStop = useCallback(
@@ -975,36 +1031,53 @@ function MainApp() {
         Math.min(idx, targetIdx)
       );
       syncMutatedPlan(nextPlan);
+      hydrateRealSegments(nextPlan);
     },
-    [plan, location.lat, location.lng, strideCm, syncMutatedPlan]
+    [plan, location.lat, location.lng, strideCm, syncMutatedPlan, hydrateRealSegments]
   );
 
   const handleReorderStop = useCallback(
-    (fromIdx: number, toIdx: number) => {
-      if (!plan) return;
-      if (
-        fromIdx < 0 ||
-        toIdx < 0 ||
-        fromIdx >= plan.stops.length ||
-        toIdx >= plan.stops.length ||
-        fromIdx === toIdx
-      ) {
-        return;
-      }
-      const nextStops = [...plan.stops];
-      const [moved] = nextStops.splice(fromIdx, 1);
-      nextStops.splice(toIdx, 0, moved);
-      const nextPlan = rebuildPlanAfterMutation(
-        plan,
-        nextStops,
-        { lat: location.lat, lng: location.lng },
-        strideCm,
-        Math.min(fromIdx, toIdx)
-      );
-      syncMutatedPlan(nextPlan);
+    (fromIdx: number, toIdx: number, deferHydrate = false) => {
+      setPlan((current) => {
+        if (!current) return current;
+        if (
+          fromIdx < 0 ||
+          toIdx < 0 ||
+          fromIdx >= current.stops.length ||
+          toIdx >= current.stops.length ||
+          fromIdx === toIdx
+        ) {
+          return current;
+        }
+        const nextStops = [...current.stops];
+        const [moved] = nextStops.splice(fromIdx, 1);
+        nextStops.splice(toIdx, 0, moved);
+        const nextPlan = rebuildPlanAfterMutation(
+          current,
+          nextStops,
+          { lat: locationRef.current.lat, lng: locationRef.current.lng },
+          strideCm,
+          Math.min(fromIdx, toIdx)
+        );
+        if (!deferHydrate) {
+          syncMutatedPlan(nextPlan);
+          hydrateRealSegments(nextPlan);
+        }
+        return nextPlan;
+      });
     },
-    [plan, location.lat, location.lng, strideCm, syncMutatedPlan]
+    [strideCm, syncMutatedPlan, hydrateRealSegments]
   );
+
+  const handleFinishReorder = useCallback(() => {
+    setPlan((current) => {
+      if (current) {
+        syncMutatedPlan(current);
+        hydrateRealSegments(current);
+      }
+      return current;
+    });
+  }, [syncMutatedPlan, hydrateRealSegments]);
 
   const handleSelectStopTravelMode = useCallback(
     (stopId: string, mode: 'walk' | 'subway' | 'taxi') => {
@@ -1170,6 +1243,7 @@ function MainApp() {
             onAddStop={handleAddStop}
             onMoveStop={handleMoveStop}
             onReorderStop={handleReorderStop}
+            onFinishReorder={handleFinishReorder}
             onSelectStopTravelMode={handleSelectStopTravelMode}
           />
         )}

@@ -14,8 +14,10 @@ import {
   PoiSortMode,
   RoutePlan,
   StrideProfile,
+  TransitDetail,
   TravelButlerReport,
   TravelMode,
+  TravelOption,
   VisitedSpot,
 } from '../types';
 
@@ -196,6 +198,28 @@ export async function createRoutePlan(body: {
   pois?: Poi[];
 }): Promise<{ plan: RoutePlan }> {
   return apiFetch('/api/plan', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export interface RecalcSegmentItem {
+  id: string;
+  transitDetail?: TransitDetail | null;
+  travelOptions?: TravelOption[];
+  walkFromPrevMeters: number;
+  walkFromPrevMinutes: number;
+  walkFromPrevSteps: number;
+}
+
+export async function recalculatePlanSegments(body: {
+  originLat: number;
+  originLng: number;
+  city?: string;
+  strideCm: number;
+  stops: { id: string; lat: number; lng: number; transitMode?: string }[];
+}): Promise<{ segments: RecalcSegmentItem[] }> {
+  return apiFetch('/api/plan/recalculate', {
     method: 'POST',
     body: JSON.stringify(body),
   });

@@ -3,13 +3,20 @@ import {
   ActivityIndicator,
   Animated,
   Image,
+  LayoutAnimation,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
+  UIManager,
   View,
 } from 'react-native';
+
+if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
+  UIManager.setLayoutAnimationEnabledExperimental(true);
+}
 import { Ionicons } from '@expo/vector-icons';
 import {
   ActiveRouteSession,
@@ -78,7 +85,8 @@ interface Props {
   onReplaceStop: (stopId: string, newPoi: Poi) => void;
   onAddStop: (newPoi: Poi) => void;
   onMoveStop: (stopId: string, direction: 'up' | 'down') => void;
-  onReorderStop: (fromIdx: number, toIdx: number) => void;
+  onReorderStop: (fromIdx: number, toIdx: number, deferHydrate?: boolean) => void;
+  onFinishReorder: () => void;
   onSelectStopTravelMode: (stopId: string, mode: 'walk' | 'subway' | 'taxi') => void;
 }
 
@@ -181,45 +189,21 @@ export function PlannerScreen({
   onAddStop,
   onMoveStop,
   onReorderStop,
+  onFinishReorder,
   onSelectStopTravelMode,
 }: Props) {
   const [pickerVisible, setPickerVisible] = useState(false);
   const [pickerMode, setPickerMode] = useState<'add' | 'replace'>('add');
   const [replaceTarget, setReplaceTarget] = useState<{ id: string; name: string } | null>(null);
-  const [dragState, setDragState] = useState<{ fromIdx: number; targetIdx: number } | null>(null);
+  const [draggingStopId, setDraggingStopId] = useState<string | null>(null);
   const dragOffsetY = useRef(new Animated.Value(0)).current;
-  const itemHeightsRef = useRef<number[]>([]);
-
-  const computeDropTarget = (fromIdx: number, dy: number, total: number) => {
-    if (total <= 1) return fromIdx;
-    const heights = itemHeightsRef.current;
-    const avgH = 220;
-    let target = fromIdx;
-    if (dy > 0) {
-      let acc = 0;
-      for (let i = fromIdx + 1; i < total; i++) {
-        const h = heights[i] || avgH;
-        if (dy > acc + h * 0.45) {
-          target = i;
-          acc += h;
-        } else {
-          break;
-        }
-      }
-    } else if (dy < 0) {
-      let acc = 0;
-      for (let i = fromIdx - 1; i >= 0; i--) {
-        const h = heights[i] || avgH;
-        if (-dy > acc + h * 0.45) {
-          target = i;
-          acc += h;
-        } else {
-          break;
-        }
-      }
-    }
-    return target;
-  };
+  const itemHeightsRef = useRef<Record<string, number>>({});
+  const dragSessionRef = useRef<{
+    stopId: string;
+    currentIdx: number;
+    baselineDy: number;
+    didSwap: boolean;
+  } | null>(null);
 
   const openAddModal = () => {
     setPickerMode('add');
@@ -267,7 +251,7 @@ export function PlannerScreen({
       style={styles.root}
       contentContainerStyle={styles.scroll}
       showsVerticalScrollIndicator={false}
-      scrollEnabled={!dragState}
+      scrollEnabled={!draggingStopId}
     >
       {/* Travel Butler: Departure Date Picker + Weather + Outfit / Umbrella / Sunscreen */}
       <TravelButlerCard
@@ -611,15 +595,7 @@ export function PlannerScreen({
                 ? firstLeg.lineColor || resolveFallbackLineColor(firstLeg.lineName, firstLeg.isMetro)
                 : theme.colors.blue;
 
-              const isDraggingThis = dragState?.fromIdx === stopIdx;
-              const showDropAbove =
-                dragState !== null &&
-                dragState.targetIdx === stopIdx &&
-                dragState.fromIdx > stopIdx;
-              const showDropBelow =
-                dragState !== null &&
-                dragState.targetIdx === stopIdx &&
-                dragState.fromIdx < stopIdx;
+              const isDraggingThis = draggingStopId === stop.id;
 
               const trafficStatus = activeOpt?.trafficStatus || '';
               const trafficStyle =
@@ -633,7 +609,7 @@ export function PlannerScreen({
                 <Animated.View
                   key={stop.id}
                   onLayout={(e) => {
-                    itemHeightsRef.current[stopIdx] = e.nativeEvent.layout.height;
+                    itemHeightsRef.current[stop.id] = e.nativeEvent.layout.height;
                   }}
                   style={[
                     styles.stopBlock,
@@ -643,11 +619,6 @@ export function PlannerScreen({
                     },
                   ]}
                 >
-                  {showDropAbove ? (
-                    <View style={styles.dropIndicator}>
-                      <Text style={styles.dropIndicatorText}>松手放到第 {stopIdx + 1} 站</Text>
-                    </View>
-                  ) : null}
 
                   {/* Per-Segment Multi-Modal Route Switcher & Details */}
                   <View style={styles.walkRow}>
@@ -829,20 +800,33 @@ export function PlannerScreen({
                                 <Text style={styles.linePillText}>地铁/公交方案</Text>
                               </View>
                             )}
+                            {stop.transitDetail?.legs && stop.transitDetail.legs.length > 1 ? (
+                              <View style={styles.transferBadge}>
+                                <Text style={styles.transferBadgeText}>
+                                  换乘 {stop.transitDetail.legs.length - 1} 次
+                                </Text>
+                              </View>
+                            ) : null}
                           </View>
 
                           <View style={styles.durationRow}>
                             <View style={styles.durationChip}>
+                              <Ionicons name="time-outline" size={12} color={theme.colors.ink} />
+                              <Text style={[styles.durationChipText, { color: theme.colors.ink }]}>
+                                全程约 {stop.transitDetail?.totalMinutes ?? activeOpt?.durationMinutes ?? Math.max(10, stop.walkFromPrevMinutes)} 分钟
+                              </Text>
+                            </View>
+                            <View style={styles.durationChip}>
                               <Ionicons name="subway-outline" size={12} color={primaryTransitColor} />
                               <Text style={[styles.durationChipText, { color: primaryTransitColor }]}>
-                                乘车约 {stop.transitDetail?.rideMinutes ?? activeOpt?.durationMinutes ?? Math.max(8, stop.walkFromPrevMinutes)} 分钟
+                                乘车 {stop.transitDetail?.rideMinutes ?? activeOpt?.durationMinutes ?? Math.max(8, stop.walkFromPrevMinutes)} 分
                               </Text>
                             </View>
                             <View style={styles.durationChipWalk}>
                               <Ionicons name="walk-outline" size={12} color={theme.colors.accent} />
                               <Text style={styles.durationChipWalkText}>
-                                接驳步行约 {stop.transitDetail?.walkMinutes ?? Math.max(3, Math.round((activeOpt?.walkSteps || 400) / 100))} 分钟
-                                {stop.transitDetail?.walkMeters ? `（${stop.transitDetail.walkMeters}m）` : ''}
+                                步行 {stop.transitDetail?.walkMinutes ?? Math.max(3, Math.round((activeOpt?.walkSteps || 400) / 100))} 分
+                                {stop.transitDetail?.walkMeters ? `(${stop.transitDetail.walkMeters}m)` : ''}
                               </Text>
                             </View>
                           </View>
@@ -931,30 +915,74 @@ export function PlannerScreen({
                           </Text>
                         </Pressable>
 
-                        {/* Tactile drag-and-drop reorder handle */}
+                        {/* Tactile home-screen style LIVE drag-and-drop reorder handle */}
                         {plan.stops.length > 1 ? (
                           <DragHandle
                             active={isDraggingThis}
                             onDragStart={() => {
                               dragOffsetY.setValue(0);
-                              setDragState({ fromIdx: stopIdx, targetIdx: stopIdx });
+                              dragSessionRef.current = {
+                                stopId: stop.id,
+                                currentIdx: stopIdx,
+                                baselineDy: 0,
+                                didSwap: false,
+                              };
+                              setDraggingStopId(stop.id);
                             }}
                             onDragMove={(dy) => {
-                              dragOffsetY.setValue(dy);
-                              const nextTarget = computeDropTarget(stopIdx, dy, plan.stops.length);
-                              setDragState((prev) =>
-                                prev && prev.targetIdx === nextTarget
-                                  ? prev
-                                  : { fromIdx: stopIdx, targetIdx: nextTarget }
-                              );
-                            }}
-                            onDragEnd={(dy) => {
-                              const finalTarget = computeDropTarget(stopIdx, dy, plan.stops.length);
-                              dragOffsetY.setValue(0);
-                              setDragState(null);
-                              if (finalTarget !== stopIdx) {
-                                onReorderStop(stopIdx, finalTarget);
+                              const session = dragSessionRef.current;
+                              if (!session || session.stopId !== stop.id) return;
+                              let relDy = dy - session.baselineDy;
+                              const total = plan.stops.length;
+
+                              // Live swap downward as soon as finger crosses next card's midpoint
+                              if (session.currentIdx < total - 1) {
+                                const nextStop = plan.stops[session.currentIdx + 1];
+                                const nextH = itemHeightsRef.current[nextStop?.id] || 220;
+                                if (relDy > nextH * 0.45) {
+                                  LayoutAnimation.configureNext(
+                                    LayoutAnimation.Presets.easeInEaseOut
+                                  );
+                                  onReorderStop(session.currentIdx, session.currentIdx + 1, true);
+                                  session.currentIdx += 1;
+                                  session.baselineDy += nextH;
+                                  session.didSwap = true;
+                                  relDy = dy - session.baselineDy;
+                                }
                               }
+
+                              // Live swap upward as soon as finger crosses previous card's midpoint
+                              if (session.currentIdx > 0) {
+                                const prevStop = plan.stops[session.currentIdx - 1];
+                                const prevH = itemHeightsRef.current[prevStop?.id] || 220;
+                                if (relDy < -prevH * 0.45) {
+                                  LayoutAnimation.configureNext(
+                                    LayoutAnimation.Presets.easeInEaseOut
+                                  );
+                                  onReorderStop(session.currentIdx, session.currentIdx - 1, true);
+                                  session.currentIdx -= 1;
+                                  session.baselineDy -= prevH;
+                                  session.didSwap = true;
+                                  relDy = dy - session.baselineDy;
+                                }
+                              }
+
+                              dragOffsetY.setValue(relDy);
+                            }}
+                            onDragEnd={() => {
+                              const didSwap = Boolean(dragSessionRef.current?.didSwap);
+                              dragSessionRef.current = null;
+                              Animated.spring(dragOffsetY, {
+                                toValue: 0,
+                                useNativeDriver: true,
+                                tension: 120,
+                                friction: 14,
+                              }).start(() => {
+                                setDraggingStopId(null);
+                                if (didSwap) {
+                                  onFinishReorder();
+                                }
+                              });
                             }}
                           />
                         ) : null}
@@ -1011,12 +1039,6 @@ export function PlannerScreen({
                       </View>
                     </Pressable>
                   </SwipeableStopRow>
-
-                  {showDropBelow ? (
-                    <View style={styles.dropIndicator}>
-                      <Text style={styles.dropIndicatorText}>松手放到第 {stopIdx + 1} 站</Text>
-                    </View>
-                  ) : null}
                 </Animated.View>
               );
             })}
@@ -1361,6 +1383,19 @@ const styles = StyleSheet.create({
   legColorDot: { width: 7, height: 7, borderRadius: 3.5, marginTop: 5 },
   legText: { flex: 1, fontSize: 11.5, color: theme.colors.ink, lineHeight: 17, fontWeight: '600' },
   transitLineWrap: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  transferBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
+    borderRadius: theme.radius.pill,
+    backgroundColor: '#FFF7ED',
+    borderWidth: 1,
+    borderColor: '#FED7AA',
+  },
+  transferBadgeText: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#C2410C',
+  },
   stopBlockDragging: {
     zIndex: 50,
     elevation: 12,

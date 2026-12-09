@@ -1359,6 +1359,14 @@ func extractDirection(raw string) string {
 	return strings.TrimSpace(m[1])
 }
 
+func unmarshalAmapObject(raw json.RawMessage, dst any) bool {
+	s := strings.TrimSpace(string(raw))
+	if !strings.HasPrefix(s, "{") {
+		return false
+	}
+	return json.Unmarshal([]byte(s), dst) == nil
+}
+
 func (c *Client) GetTransitSegment(ctx context.Context, fromLat, fromLng, toLat, toLng float64, city, amapKey string, strideCm int) *TransitDetail {
 	if amapKey == "" {
 		return nil
@@ -1386,6 +1394,33 @@ func (c *Client) GetTransitSegment(ctx context.Context, fromLat, fromLng, toLat,
 	}
 	defer resp.Body.Close()
 
+	// Note: AMap v3 famously returns `[]` instead of `{}` or `null` for empty objects
+	// (e.g. "walking": [], "entrance": [], "exit": [], "bus": []). Use json.RawMessage!
+	type rawWalking struct {
+		Distance FlexString `json:"distance"`
+		Duration FlexString `json:"duration"`
+		Steps    []struct {
+			Polyline FlexString `json:"polyline"`
+		} `json:"steps"`
+	}
+	type rawStop struct {
+		Name FlexString `json:"name"`
+	}
+	type rawBus struct {
+		Buslines []struct {
+			Name          FlexString      `json:"name"`
+			Type          FlexString      `json:"type"`
+			Duration      FlexString      `json:"duration"`
+			ViaNum        FlexString      `json:"via_num"`
+			Polyline      FlexString      `json:"polyline"`
+			DepartureStop json.RawMessage `json:"departure_stop"`
+			ArrivalStop   json.RawMessage `json:"arrival_stop"`
+		} `json:"buslines"`
+	}
+	type rawNamed struct {
+		Name FlexString `json:"name"`
+	}
+
 	var data struct {
 		Status FlexString `json:"status"`
 		Route  struct {
@@ -1393,34 +1428,10 @@ func (c *Client) GetTransitSegment(ctx context.Context, fromLat, fromLng, toLat,
 				Duration        FlexString `json:"duration"`
 				WalkingDistance FlexString `json:"walking_distance"`
 				Segments        []struct {
-					Walking *struct {
-						Distance FlexString `json:"distance"`
-						Duration FlexString `json:"duration"`
-						Steps    []struct {
-							Polyline FlexString `json:"polyline"`
-						} `json:"steps"`
-					} `json:"walking"`
-					Bus *struct {
-						Buslines []struct {
-							Name          FlexString `json:"name"`
-							Type          FlexString `json:"type"`
-							Duration      FlexString `json:"duration"`
-							ViaNum        FlexString `json:"via_num"`
-							Polyline      FlexString `json:"polyline"`
-							DepartureStop struct {
-								Name FlexString `json:"name"`
-							} `json:"departure_stop"`
-							ArrivalStop struct {
-								Name FlexString `json:"name"`
-							} `json:"arrival_stop"`
-						} `json:"buslines"`
-					} `json:"bus"`
-					Entrance *struct {
-						Name FlexString `json:"name"`
-					} `json:"entrance"`
-					Exit *struct {
-						Name FlexString `json:"name"`
-					} `json:"exit"`
+					Walking  json.RawMessage `json:"walking"`
+					Bus      json.RawMessage `json:"bus"`
+					Entrance json.RawMessage `json:"entrance"`
+					Exit     json.RawMessage `json:"exit"`
 				} `json:"segments"`
 			} `json:"transits"`
 		} `json:"route"`
@@ -1434,8 +1445,9 @@ func (c *Client) GetTransitSegment(ctx context.Context, fromLat, fromLng, toLat,
 	for i, tr := range data.Route.Transits {
 		found := false
 		for _, seg := range tr.Segments {
-			if seg.Bus != nil {
-				for _, bl := range seg.Bus.Buslines {
+			var busObj rawBus
+			if unmarshalAmapObject(seg.Bus, &busObj) {
+				for _, bl := range busObj.Buslines {
 					if metroRe.MatchString(string(bl.Name)) || strings.Contains(string(bl.Type), "地铁") {
 						found = true
 						break
@@ -1462,14 +1474,15 @@ func (c *Client) GetTransitSegment(ctx context.Context, fromLat, fromLng, toLat,
 	hasSubway := false
 
 	for _, seg := range tr.Segments {
-		if seg.Walking != nil {
-			wd, _ := strconv.Atoi(string(seg.Walking.Distance))
-			wt, _ := strconv.Atoi(string(seg.Walking.Duration))
+		var walkObj rawWalking
+		if unmarshalAmapObject(seg.Walking, &walkObj) {
+			wd, _ := strconv.Atoi(string(walkObj.Distance))
+			wt, _ := strconv.Atoi(string(walkObj.Duration))
 			walkMetersSum += wd
 			walkSecondsSum += wt
-			if len(seg.Walking.Steps) > 0 {
-				wRaw := make([]string, 0, len(seg.Walking.Steps))
-				for _, wst := range seg.Walking.Steps {
+			if len(walkObj.Steps) > 0 {
+				wRaw := make([]string, 0, len(walkObj.Steps))
+				for _, wst := range walkObj.Steps {
 					if string(wst.Polyline) != "" {
 						wRaw = append(wRaw, string(wst.Polyline))
 					}
@@ -1479,8 +1492,9 @@ func (c *Client) GetTransitSegment(ctx context.Context, fromLat, fromLng, toLat,
 				}
 			}
 		}
-		if seg.Bus != nil && len(seg.Bus.Buslines) > 0 {
-			bl := seg.Bus.Buslines[0]
+		var busObj rawBus
+		if unmarshalAmapObject(seg.Bus, &busObj) && len(busObj.Buslines) > 0 {
+			bl := busObj.Buslines[0]
 			rawName := string(bl.Name)
 			if rawName == "" {
 				continue
@@ -1499,22 +1513,22 @@ func (c *Client) GetTransitSegment(ctx context.Context, fromLat, fromLng, toLat,
 			if stopCount < 1 {
 				stopCount = 1
 			}
-			entrance := ""
-			if seg.Entrance != nil {
-				entrance = string(seg.Entrance.Name)
-			}
-			exitName := ""
-			if seg.Exit != nil {
-				exitName = string(seg.Exit.Name)
-			}
+			var depStop, arrStop rawStop
+			unmarshalAmapObject(bl.DepartureStop, &depStop)
+			unmarshalAmapObject(bl.ArrivalStop, &arrStop)
+
+			var entObj, exitObj rawNamed
+			unmarshalAmapObject(seg.Entrance, &entObj)
+			unmarshalAmapObject(seg.Exit, &exitObj)
+
 			legs = append(legs, TransitLegDetail{
 				LineName:      lineName,
 				LineColor:     ResolveTransitLineColor(lineName, isMetro),
 				Direction:     dir,
-				DepartureStop: string(bl.DepartureStop.Name),
-				ArrivalStop:   string(bl.ArrivalStop.Name),
-				Entrance:      entrance,
-				Exit:          exitName,
+				DepartureStop: string(depStop.Name),
+				ArrivalStop:   string(arrStop.Name),
+				Entrance:      string(entObj.Name),
+				Exit:          string(exitObj.Name),
 				StopCount:     stopCount,
 				RideMinutes:   rideMin,
 				IsMetro:       isMetro,

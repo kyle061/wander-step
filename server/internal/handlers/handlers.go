@@ -75,6 +75,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/poi-detail", s.handlePoiDetail)
 	mux.HandleFunc("/api/poi/completion", s.handlePoiCompletion)
 	mux.HandleFunc("/api/plan", s.handlePlan)
+	mux.HandleFunc("/api/plan/recalculate", s.handlePlanRecalculate)
 	mux.HandleFunc("/api/weather-butler", s.handleWeatherButler)
 	mux.HandleFunc("/api/sync/state", s.handleSyncState)
 	mux.HandleFunc("/api/sync/upload", s.handleSyncUpload)
@@ -377,6 +378,42 @@ func (s *Server) handleWeatherButler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "butler": report})
+}
+
+func (s *Server) handlePlanRecalculate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "仅支持 POST"})
+		return
+	}
+	var body struct {
+		OriginLat float64                   `json:"originLat"`
+		OriginLng float64                   `json:"originLng"`
+		City      string                    `json:"city"`
+		StrideCm  int                       `json:"strideCm"`
+		Stops     []planner.RecalcStopInput `json:"stops"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil || len(body.Stops) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请提供有效站点列表"})
+		return
+	}
+	cfg := s.Cfg.Load()
+	stride := body.StrideCm
+	if stride <= 0 {
+		stride = cfg.Planner.DefaultStrideCm
+	}
+	segments := s.Planner.RecalculateSegments(
+		r.Context(),
+		body.OriginLat,
+		body.OriginLng,
+		body.City,
+		stride,
+		cfg.AMap.WebServiceKey,
+		body.Stops,
+	)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"segments": segments,
+	})
 }
 
 func (s *Server) handlePlan(w http.ResponseWriter, r *http.Request) {

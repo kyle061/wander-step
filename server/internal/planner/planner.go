@@ -1228,3 +1228,154 @@ func (s *Service) TestAIConnection(ctx context.Context, aiCfg config.AIConfig) (
 	}
 	return true, fmt.Sprintf("AI 模型 (%s) 连接成功！响应：「%s」", aiCfg.Model, reply)
 }
+
+type RecalcStopInput struct {
+	ID          string  `json:"id"`
+	Lat         float64 `json:"lat"`
+	Lng         float64 `json:"lng"`
+	TransitMode string  `json:"transitMode"`
+}
+
+type RecalcSegmentResult struct {
+	ID                  string              `json:"id"`
+	TransitDetail       *amap.TransitDetail `json:"transitDetail,omitempty"`
+	TravelOptions       []TravelOption      `json:"travelOptions"`
+	WalkFromPrevMeters  int                 `json:"walkFromPrevMeters"`
+	WalkFromPrevMinutes int                 `json:"walkFromPrevMinutes"`
+	WalkFromPrevSteps   int                 `json:"walkFromPrevSteps"`
+}
+
+// RecalculateSegments concurrently fetches real AMap walking, public transit (lines + colors + polylines),
+// and driving (live traffic + polylines) for an edited/reordered list of stops.
+func (s *Service) RecalculateSegments(
+	ctx context.Context,
+	originLat, originLng float64,
+	city string,
+	strideCm int,
+	amapKey string,
+	stops []RecalcStopInput,
+) []RecalcSegmentResult {
+	if strideCm <= 0 {
+		strideCm = 72
+	}
+	out := make([]RecalcSegmentResult, len(stops))
+	var wg sync.WaitGroup
+	for i := range stops {
+		fLat, fLng := originLat, originLng
+		if i > 0 {
+			fLat, fLng = stops[i-1].Lat, stops[i-1].Lng
+		}
+		tLat, tLng := stops[i].Lat, stops[i].Lng
+		st := stops[i]
+		wg.Add(1)
+		go func(idx int, fromLat, fromLng, toLat, toLng float64, item RecalcStopInput) {
+			defer wg.Done()
+			walk := s.amapClient.GetWalkingSegment(ctx, fromLat, fromLng, toLat, toLng, amapKey, strideCm)
+			drv := s.amapClient.GetDrivingSegment(ctx, fromLat, fromLng, toLat, toLng, amapKey)
+			var tp *amap.TransitDetail
+			if walk.DistanceMeters > 350 || item.TransitMode == "subway" {
+				tp = s.amapClient.GetTransitSegment(ctx, fromLat, fromLng, toLat, toLng, city, amapKey, strideCm)
+			}
+
+			estTransitWalkM := int(math.Min(700, math.Max(280, math.Round(float64(walk.DistanceMeters)*0.14))))
+			estTransitWalkMin := int(math.Max(4, math.Round(float64(estTransitWalkM)/75.0)))
+			estTransitRideMin := int(math.Max(6, math.Round(float64(walk.DistanceMeters)/450.0)))
+			estTransitTotalMin := estTransitRideMin + estTransitWalkMin
+			estTransitWalkSteps := amap.MetersToSteps(estTransitWalkM, strideCm)
+			transitSummary := fmt.Sprintf("地铁/公交约%d分", estTransitTotalMin)
+			transitDetailText := fmt.Sprintf("建议乘地铁/公交前往（约 %.1fkm），乘车约 %d 分钟，进出站步行约 %d 分钟",
+				float64(walk.DistanceMeters)/1000.0, estTransitRideMin, estTransitWalkMin)
+
+			if tp != nil && len(tp.Legs) > 0 {
+				estTransitWalkM = tp.WalkMeters
+				estTransitWalkMin = tp.WalkMinutes
+				estTransitRideMin = tp.RideMinutes
+				estTransitTotalMin = tp.TotalMinutes
+				estTransitWalkSteps = tp.WalkSteps
+				if len(tp.Lines) > 0 {
+					transitSummary = fmt.Sprintf("%s 约%d分", tp.Lines[0], tp.TotalMinutes)
+				} else {
+					transitSummary = fmt.Sprintf("地铁/公交约%d分", tp.TotalMinutes)
+				}
+				if tp.HowToRide != "" {
+					transitDetailText = tp.HowToRide
+				}
+			}
+
+			walkDetailText := fmt.Sprintf("步行 %.1fkm（约 %d 步），预计 %d 分钟到达",
+				float64(walk.DistanceMeters)/1000.0, walk.WalkSteps, walk.DurationMinutes)
+			if walk.DistanceMeters < 1000 {
+				walkDetailText = fmt.Sprintf("步行 %dm（约 %d 步），预计 %d 分钟直达", walk.DistanceMeters, walk.WalkSteps, walk.DurationMinutes)
+			}
+
+			mode := item.TransitMode
+			if mode != "walk" && mode != "subway" && mode != "taxi" {
+				if walk.DistanceMeters > 1500 {
+					mode = "subway"
+				} else {
+					mode = "walk"
+				}
+			}
+
+			opts := []TravelOption{
+				{
+					Mode:            "walk",
+					Label:           "步行",
+					DurationMinutes: walk.DurationMinutes,
+					DistanceMeters:  walk.DistanceMeters,
+					WalkSteps:       walk.WalkSteps,
+					Summary:         fmt.Sprintf("步行约%d分 · %d步", walk.DurationMinutes, walk.WalkSteps),
+					DetailText:      walkDetailText,
+					Polyline:        walk.Polyline,
+					Recommended:     mode == "walk",
+				},
+				{
+					Mode:            "subway",
+					Label:           "地铁/公交",
+					DurationMinutes: estTransitTotalMin,
+					DistanceMeters:  walk.DistanceMeters,
+					WalkSteps:       estTransitWalkSteps,
+					Summary:         transitSummary,
+					DetailText:      transitDetailText,
+					Recommended:     mode == "subway",
+				},
+				{
+					Mode:             "taxi",
+					Label:            "开车/打车",
+					DurationMinutes:  drv.DurationMinutes,
+					DistanceMeters:   drv.DistanceMeters,
+					WalkSteps:        amap.MetersToSteps(120, strideCm),
+					Summary:          fmt.Sprintf("驾车约%d分 · %.1fkm", drv.DurationMinutes, float64(drv.DistanceMeters)/1000.0),
+					DetailText:       drv.TrafficAdvice,
+					TrafficStatus:    drv.TrafficStatus,
+					CongestionMeters: drv.CongestionMeters,
+					TrafficLights:    drv.TrafficLights,
+					TollYuan:         drv.TollYuan,
+					Polyline:         drv.Polyline,
+					Recommended:      mode == "taxi",
+				},
+			}
+
+			effMin := walk.DurationMinutes
+			effSteps := walk.WalkSteps
+			if mode == "subway" {
+				effMin = estTransitTotalMin
+				effSteps = estTransitWalkSteps
+			} else if mode == "taxi" {
+				effMin = drv.DurationMinutes
+				effSteps = amap.MetersToSteps(120, strideCm)
+			}
+
+			out[idx] = RecalcSegmentResult{
+				ID:                  item.ID,
+				TransitDetail:       tp,
+				TravelOptions:       opts,
+				WalkFromPrevMeters:  walk.DistanceMeters,
+				WalkFromPrevMinutes: effMin,
+				WalkFromPrevSteps:   effSteps,
+			}
+		}(i, fLat, fLng, tLat, tLng, st)
+	}
+	wg.Wait()
+	return out
+}

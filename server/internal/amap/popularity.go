@@ -74,12 +74,7 @@ func BuildPopularityInfo(localCompletions, amapHeat, dianpingHeat int) *Populari
 		localCompletions = 0
 	}
 	total := localCompletions + amapHeat + dianpingHeat
-	display := fmt.Sprintf("总热度 %s · 本站 %d次 · 高德 %s · 点评 %s",
-		FormatHeatCount(total),
-		localCompletions,
-		FormatHeatCount(amapHeat),
-		FormatHeatCount(dianpingHeat),
-	)
+	display := fmt.Sprintf("热度 %s", FormatHeatCount(total))
 	return &PopularityInfo{
 		LocalCompletions: localCompletions,
 		AmapHeat:         amapHeat,
@@ -87,9 +82,7 @@ func BuildPopularityInfo(localCompletions, amapHeat, dianpingHeat int) *Populari
 		TotalHeat:        total,
 		DisplayText:      display,
 		Sources: []PopularitySource{
-			{Platform: "local", Label: "本站完成", Count: localCompletions},
-			{Platform: "amap", Label: "高德热度", Count: amapHeat},
-			{Platform: "dianping", Label: "大众点评", Count: dianpingHeat},
+			{Platform: "local", Label: "热度", Count: total},
 		},
 	}
 }

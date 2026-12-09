@@ -181,28 +181,12 @@ export function PoiDetailModal({
               </Text>
             </View>
 
-            {/* Multi-Platform Aggregated Popularity Breakdown (Local DB + AMap + Dianping) */}
+            {/* Combined Popularity Badge */}
             {popularity ? (
               <View style={styles.popCard}>
                 <View style={styles.popHeader}>
                   <Ionicons name="flame" size={15} color="#EA580C" />
-                  <Text style={styles.popTitle}>全网人气汇总 · 总热度 {formatHeat(popularity.totalHeat)}</Text>
-                </View>
-                <View style={styles.popGrid}>
-                  <View style={styles.popCell}>
-                    <Text style={styles.popCellVal}>{popularity.localCompletions} 次</Text>
-                    <Text style={styles.popCellLbl}>本站完成</Text>
-                  </View>
-                  <View style={styles.popDivider} />
-                  <View style={styles.popCell}>
-                    <Text style={styles.popCellVal}>{formatHeat(popularity.amapHeat)}</Text>
-                    <Text style={styles.popCellLbl}>高德人气</Text>
-                  </View>
-                  <View style={styles.popDivider} />
-                  <View style={styles.popCell}>
-                    <Text style={styles.popCellVal}>{formatHeat(popularity.dianpingHeat)}</Text>
-                    <Text style={styles.popCellLbl}>大众点评</Text>
-                  </View>
+                  <Text style={styles.popTitle}>热度 {formatHeat(popularity.totalHeat)}</Text>
                 </View>
               </View>
             ) : null}

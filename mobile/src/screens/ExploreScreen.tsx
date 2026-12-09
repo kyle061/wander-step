@@ -506,7 +506,12 @@ export function ExploreScreen({
                       <View style={styles.popularityStrip}>
                         <Ionicons name="flame" size={12} color="#EA580C" />
                         <Text style={styles.popularityText} numberOfLines={1}>
-                          {poi.popularity.displayText}
+                          热度{' '}
+                          {poi.popularity.totalHeat >= 10000
+                            ? `${(poi.popularity.totalHeat / 10000).toFixed(1)}万`
+                            : poi.popularity.totalHeat >= 1000
+                              ? `${(poi.popularity.totalHeat / 1000).toFixed(1)}k`
+                              : `${poi.popularity.totalHeat}`}
                         </Text>
                       </View>
                     ) : null}

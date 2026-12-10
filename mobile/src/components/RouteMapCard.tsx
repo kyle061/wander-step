@@ -319,17 +319,33 @@ function buildMapHtml(origin: { lat: number; lng: number }, stops: PlanStop[]) {
  * - Walking: real walking track in terracotta
  */
 export function RouteMapCard({ origin, stops }: Props) {
-  const html = useMemo(() => buildMapHtml(origin, stops), [origin, stops]);
-  const mapKey = useMemo(
+  // Quantize origin to ~110m (3 decimals) & build a primitive signature so pedometer ticks,
+  // minor GPS drift, or parent re-renders NEVER recreate `source={{ html }}` or reload the WebView!
+  const qOriginLat = Math.round((origin.lat || 0) * 1000) / 1000;
+  const qOriginLng = Math.round((origin.lng || 0) * 1000) / 1000;
+
+  const stopsSignature = useMemo(
     () =>
-      `${origin.lat.toFixed(4)},${origin.lng.toFixed(4)}|` +
       stops
-        .map(
-          (s) =>
-            `${s.order}:${s.id}:${s.lat.toFixed(4)},${s.lng.toFixed(4)}:${s.transitMode || (s.needsSubway ? 'subway' : 'walk')}`
-        )
+        .map((s) => {
+          const mode = s.transitMode || (s.needsSubway ? 'subway' : 'walk');
+          const legsCount = s.transitDetail?.legs?.length || 0;
+          const legPts =
+            s.transitDetail?.legs?.reduce((acc, l) => acc + (l.polyline?.length || 0), 0) || 0;
+          const optPts =
+            s.travelOptions?.reduce((acc, o) => acc + (o.polyline?.length || 0), 0) || 0;
+          return `${s.order}:${s.id}:${s.lat.toFixed(4)},${s.lng.toFixed(4)}:${mode}:${legsCount}:${legPts}:${optPts}`;
+        })
         .join('|'),
-    [origin.lat, origin.lng, stops]
+    [stops]
+  );
+
+  const webViewSource = useMemo(
+    () => ({
+      html: buildMapHtml({ lat: qOriginLat, lng: qOriginLng }, stops),
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [qOriginLat, qOriginLng, stopsSignature]
   );
 
   // Collect unique active transit lines & their official colors to show in the map legend
@@ -364,9 +380,9 @@ export function RouteMapCard({ origin, stops }: Props) {
 
       <View style={styles.mapFrame}>
         <WebView
-          key={mapKey}
+          key={stopsSignature}
           originWhitelist={['*']}
-          source={{ html }}
+          source={webViewSource}
           style={styles.webview}
           javaScriptEnabled
           domStorageEnabled

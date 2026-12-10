@@ -118,18 +118,20 @@ export function ExploreScreen({
   const [filtersVisible, setFiltersVisible] = useState<boolean>(true);
   const scrollRef = useRef<ScrollView | null>(null);
   const lastScrollYRef = useRef<number>(0);
+  const scrollDirAccRef = useRef<number>(0);
   const filtersVisibleRef = useRef<boolean>(true);
   const filterAnim = useRef(new Animated.Value(1)).current;
 
   const setFiltersShown = (shown: boolean) => {
     if (filtersVisibleRef.current === shown) return;
     filtersVisibleRef.current = shown;
+    scrollDirAccRef.current = 0;
     setFiltersVisible(shown);
     Animated.timing(filterAnim, {
       toValue: shown ? 1 : 0,
       duration: 180,
       easing: Easing.out(Easing.cubic),
-      useNativeDriver: false,
+      useNativeDriver: true,
     }).start();
   };
 
@@ -179,7 +181,7 @@ export function ExploreScreen({
 
   return (
     <View style={styles.root}>
-      {/* Compact AMap-style Liquid Glass Top Search & Collapsible Region Bar */}
+      {/* Fixed Top Search Bar */}
       <View style={styles.topStickyArea}>
         <GlassSurface style={styles.topBarGlass} contentStyle={styles.topBarInner} intensity={50}>
           {/* Tappable City / Region Pill (opens AMap / Meituan style Region Picker Sheet) */}
@@ -223,16 +225,26 @@ export function ExploreScreen({
             <Text style={styles.topSearchBtnText}>搜索</Text>
           </Pressable>
         </GlassSurface>
+      </View>
 
-        {/* Collapsible Quick Chips + Category Filter + Sort Bar (auto-hides on scroll down, reappears on slight scroll up) */}
+      {/* Body container: absolute native-driver overlay filter tray + unchanging ScrollView viewport */}
+      <View style={styles.listViewport}>
         <Animated.View
           pointerEvents={filtersVisible ? 'auto' : 'none'}
-          style={{
-            overflow: 'hidden',
-            maxHeight: filterAnim.interpolate({ inputRange: [0, 1], outputRange: [0, 148] }),
-            opacity: filterAnim,
-            gap: 8,
-          }}
+          style={[
+            styles.floatingFilterTray,
+            {
+              opacity: filterAnim,
+              transform: [
+                {
+                  translateY: filterAnim.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [-132, 0],
+                  }),
+                },
+              ],
+            },
+          ]}
         >
           {/* Quick Category / Keyword Chips */}
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.quickChipsBar}>
@@ -324,7 +336,6 @@ export function ExploreScreen({
             })}
           </View>
         </Animated.View>
-      </View>
 
       <ScrollView
         ref={scrollRef}
@@ -333,16 +344,24 @@ export function ExploreScreen({
         scrollEventThrottle={32}
         onScroll={(e) => {
           const { layoutMeasurement, contentOffset, contentSize } = e.nativeEvent;
-          const y = contentOffset.y;
+          const maxScrollY = Math.max(0, contentSize.height - layoutMeasurement.height);
+          const y = Math.max(0, Math.min(contentOffset.y, maxScrollY));
           const dy = y - lastScrollYRef.current;
           lastScrollYRef.current = y;
 
-          if (y <= 20) {
+          if (y <= 24) {
             setFiltersShown(true);
-          } else if (dy > 8 && y > 48) {
-            setFiltersShown(false);
-          } else if (dy < -6) {
-            setFiltersShown(true);
+          } else if (Math.abs(dy) >= 1) {
+            // Reset accumulator on direction reversal
+            if ((dy > 0 && scrollDirAccRef.current < 0) || (dy < 0 && scrollDirAccRef.current > 0)) {
+              scrollDirAccRef.current = 0;
+            }
+            scrollDirAccRef.current += dy;
+            if (scrollDirAccRef.current > 28 && y > 56) {
+              setFiltersShown(false);
+            } else if (scrollDirAccRef.current < -18) {
+              setFiltersShown(true);
+            }
           }
 
           const shouldShowTop = y > 360;
@@ -628,6 +647,7 @@ export function ExploreScreen({
           </View>
         )}
       </ScrollView>
+      </View>
 
       {/* AMap / Meituan Style Region & City Selector Bottom Sheet */}
       <Modal
@@ -863,7 +883,23 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingTop: 8,
     paddingBottom: 6,
+    zIndex: 25,
+  },
+  listViewport: {
+    flex: 1,
+    overflow: 'hidden',
+  },
+  floatingFilterTray: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 18,
+    paddingHorizontal: 14,
+    paddingTop: 2,
+    paddingBottom: 8,
     gap: 8,
+    backgroundColor: 'rgba(247, 244, 238, 0.96)',
   },
   topBarGlass: {
     borderRadius: 18,
@@ -1012,7 +1048,7 @@ const styles = StyleSheet.create({
   quickChipActive: { backgroundColor: theme.colors.accent, borderColor: theme.colors.accent },
   quickChipText: { fontSize: 12, fontWeight: '700', color: theme.colors.inkSecondary },
   quickChipTextActive: { color: '#fff' },
-  scroll: { paddingHorizontal: 14, paddingTop: 4, paddingBottom: 110, gap: 12 },
+  scroll: { paddingHorizontal: 14, paddingTop: 124, paddingBottom: 110, gap: 12 },
   permBanner: {
     flexDirection: 'row',
     alignItems: 'center',

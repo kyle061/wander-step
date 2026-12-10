@@ -31,11 +31,10 @@ export function GlassSurface({
         style,
       ]}
     >
-      {Platform.OS !== 'web' ? (
+      {Platform.OS === 'ios' ? (
         <BlurView
           intensity={intensity}
           tint={isDark ? 'dark' : 'light'}
-          experimentalBlurMethod={Platform.OS === 'android' ? 'dimezisBlurView' : undefined}
           style={StyleSheet.absoluteFill}
         />
       ) : null}
@@ -70,12 +69,12 @@ const styles = StyleSheet.create({
     }),
   },
   outerLight: {
-    borderColor: 'rgba(255, 255, 255, 0.75)',
-    backgroundColor: 'rgba(255, 255, 255, 0.72)',
+    borderColor: 'rgba(255, 255, 255, 0.88)',
+    backgroundColor: Platform.OS === 'android' ? 'rgba(255, 255, 255, 0.94)' : 'rgba(255, 255, 255, 0.72)',
   },
   outerDark: {
     borderColor: 'rgba(255, 255, 255, 0.22)',
-    backgroundColor: 'rgba(28, 25, 23, 0.80)',
+    backgroundColor: Platform.OS === 'android' ? 'rgba(28, 25, 23, 0.92)' : 'rgba(28, 25, 23, 0.80)',
   },
   innerSheen: {
     width: '100%',

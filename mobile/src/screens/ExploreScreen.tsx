@@ -1,6 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  Easing,
   Image,
   Modal,
   Platform,
@@ -59,6 +61,7 @@ interface Props {
   onToggleSelectPoi: (id: string) => void;
   onOpenDetail: (poi: Poi) => void;
   onGoToPlanner: () => void;
+  scrollToTopSignal?: number;
 }
 
 const QUICK_DESTINATIONS = ['杭州', '成都', '重庆', '上海', '北京', '厦门', '西安', '南京', '广州'];
@@ -106,10 +109,37 @@ export function ExploreScreen({
   onToggleSelectPoi,
   onOpenDetail,
   onGoToPlanner,
+  scrollToTopSignal,
 }: Props) {
   const [regionModalVisible, setRegionModalVisible] = useState<boolean>(false);
   const [filter, setFilter] = useState<'all' | 'food' | 'attraction'>('all');
   const [hideVisited, setHideVisited] = useState<boolean>(false);
+  const [showBackToTop, setShowBackToTop] = useState<boolean>(false);
+  const [filtersVisible, setFiltersVisible] = useState<boolean>(true);
+  const scrollRef = useRef<ScrollView | null>(null);
+  const lastScrollYRef = useRef<number>(0);
+  const filtersVisibleRef = useRef<boolean>(true);
+  const filterAnim = useRef(new Animated.Value(1)).current;
+
+  const setFiltersShown = (shown: boolean) => {
+    if (filtersVisibleRef.current === shown) return;
+    filtersVisibleRef.current = shown;
+    setFiltersVisible(shown);
+    Animated.timing(filterAnim, {
+      toValue: shown ? 1 : 0,
+      duration: 180,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: false,
+    }).start();
+  };
+
+  useEffect(() => {
+    if (!scrollToTopSignal) return;
+    scrollRef.current?.scrollTo({ y: 0, animated: true });
+    setFiltersShown(true);
+    setShowBackToTop(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scrollToTopSignal]);
 
   const visitedCitiesSummary = useMemo(() => {
     const map = new Map<string, number>();
@@ -194,45 +224,133 @@ export function ExploreScreen({
           </Pressable>
         </GlassSurface>
 
-        {/* Quick Category / Keyword Chips */}
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.quickChipsBar}>
-          {QUICK_SEARCHES.map((item) => {
-            const active = searchKeyword === item.label;
-            return (
-              <Pressable
-                key={item.label}
-                style={[styles.quickChip, active && styles.quickChipActive]}
-                onPress={() => {
-                  if (active) {
-                    onChangeSearchKeyword('');
-                    onSubmitSearch('');
-                  } else {
-                    onChangeSearchKeyword(item.label);
-                    onSubmitSearch(item.label);
-                  }
-                }}
-              >
-                <Ionicons
-                  name={item.icon}
-                  size={13}
-                  color={active ? '#fff' : theme.colors.accent}
-                />
-                <Text style={[styles.quickChipText, active && styles.quickChipTextActive]}>
-                  {item.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
+        {/* Collapsible Quick Chips + Category Filter + Sort Bar (auto-hides on scroll down, reappears on slight scroll up) */}
+        <Animated.View
+          pointerEvents={filtersVisible ? 'auto' : 'none'}
+          style={{
+            overflow: 'hidden',
+            maxHeight: filterAnim.interpolate({ inputRange: [0, 1], outputRange: [0, 148] }),
+            opacity: filterAnim,
+            gap: 8,
+          }}
+        >
+          {/* Quick Category / Keyword Chips */}
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.quickChipsBar}>
+            {QUICK_SEARCHES.map((item) => {
+              const active = searchKeyword === item.label;
+              return (
+                <Pressable
+                  key={item.label}
+                  style={[styles.quickChip, active && styles.quickChipActive]}
+                  onPress={() => {
+                    if (active) {
+                      onChangeSearchKeyword('');
+                      onSubmitSearch('');
+                    } else {
+                      onChangeSearchKeyword(item.label);
+                      onSubmitSearch(item.label);
+                    }
+                  }}
+                >
+                  <Ionicons
+                    name={item.icon}
+                    size={13}
+                    color={active ? '#fff' : theme.colors.accent}
+                  />
+                  <Text style={[styles.quickChipText, active && styles.quickChipTextActive]}>
+                    {item.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+
+          {/* Category Filter Tabs (no numbers) */}
+          <View style={styles.filterRow}>
+            {[
+              { key: 'all', label: '全部', icon: 'grid-outline' as const },
+              { key: 'food', label: '美食', icon: 'restaurant-outline' as const },
+              { key: 'attraction', label: '景点', icon: 'compass-outline' as const },
+            ].map((tab) => {
+              const active = filter === tab.key;
+              return (
+                <Pressable
+                  key={tab.key}
+                  onPress={() => setFilter(tab.key as any)}
+                  style={[styles.filterTab, active && styles.filterTabActive]}
+                >
+                  <Ionicons
+                    name={tab.icon}
+                    size={13}
+                    color={active ? '#fff' : theme.colors.inkSecondary}
+                  />
+                  <Text style={[styles.filterText, active && styles.filterTextActive]}>{tab.label}</Text>
+                </Pressable>
+              );
+            })}
+            <Pressable style={styles.refreshIcon} onPress={onRefreshPois}>
+              <Ionicons name="refresh-outline" size={17} color={theme.colors.inkSecondary} />
+            </Pressable>
+          </View>
+
+          {/* Sort Bar */}
+          <View style={styles.sortRow}>
+            <View style={styles.sortLabelWrap}>
+              <Ionicons name="swap-vertical-outline" size={13} color={theme.colors.inkMuted} />
+              <Text style={styles.sortLabel}>排序</Text>
+            </View>
+            {[
+              { key: 'default' as const, label: '综合推荐', icon: 'sparkles-outline' as const },
+              { key: 'rating' as const, label: '高评分', icon: 'star-outline' as const },
+              { key: 'popular' as const, label: '人多的', icon: 'flame-outline' as const },
+            ].map((opt) => {
+              const active = sortBy === opt.key;
+              return (
+                <Pressable
+                  key={opt.key}
+                  style={[styles.sortChip, active && styles.sortChipActive]}
+                  onPress={() => onChangeSortBy(opt.key)}
+                >
+                  <Ionicons
+                    name={opt.icon}
+                    size={12}
+                    color={active ? '#fff' : opt.key === 'popular' ? '#D97706' : theme.colors.accent}
+                  />
+                  <Text style={[styles.sortChipText, active && styles.sortChipTextActive]}>
+                    {opt.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </Animated.View>
       </View>
 
       <ScrollView
+        ref={scrollRef}
         contentContainerStyle={styles.scroll}
         showsVerticalScrollIndicator={false}
-        scrollEventThrottle={200}
+        scrollEventThrottle={32}
         onScroll={(e) => {
           const { layoutMeasurement, contentOffset, contentSize } = e.nativeEvent;
-          const distFromBottom = contentSize.height - (layoutMeasurement.height + contentOffset.y);
+          const y = contentOffset.y;
+          const dy = y - lastScrollYRef.current;
+          lastScrollYRef.current = y;
+
+          if (y <= 20) {
+            setFiltersShown(true);
+          } else if (dy > 8 && y > 48) {
+            setFiltersShown(false);
+          } else if (dy < -6) {
+            setFiltersShown(true);
+          }
+
+          const shouldShowTop = y > 360;
+          if (shouldShowTop !== showBackToTop) {
+            setShowBackToTop(shouldShowTop);
+          }
+
+          const distFromBottom = contentSize.height - (layoutMeasurement.height + y);
           if (distFromBottom < 520 && hasMorePois && !loadingMorePois && !loadingPois) {
             onLoadMore();
           }
@@ -288,65 +406,6 @@ export function ExploreScreen({
             </Pressable>
           </GlassSurface>
         ) : null}
-
-        {/* Category Filter Tabs */}
-        <View style={styles.filterRow}>
-          {[
-            { key: 'all', label: `全部 ${pois.length}`, icon: 'grid-outline' as const },
-            { key: 'food', label: `美食 ${foodCount}`, icon: 'restaurant-outline' as const },
-            { key: 'attraction', label: `景点 ${spotCount}`, icon: 'compass-outline' as const },
-          ].map((tab) => {
-            const active = filter === tab.key;
-            return (
-              <Pressable
-                key={tab.key}
-                onPress={() => setFilter(tab.key as any)}
-                style={[styles.filterTab, active && styles.filterTabActive]}
-              >
-                <Ionicons
-                  name={tab.icon}
-                  size={13}
-                  color={active ? '#fff' : theme.colors.inkSecondary}
-                />
-                <Text style={[styles.filterText, active && styles.filterTextActive]}>{tab.label}</Text>
-              </Pressable>
-            );
-          })}
-          <Pressable style={styles.refreshIcon} onPress={onRefreshPois}>
-            <Ionicons name="refresh-outline" size={17} color={theme.colors.inkSecondary} />
-          </Pressable>
-        </View>
-
-        {/* Sort Bar: Default / High Rating / Most Popular (Local DB + AMap + Dianping) */}
-        <View style={styles.sortRow}>
-          <View style={styles.sortLabelWrap}>
-            <Ionicons name="swap-vertical-outline" size={13} color={theme.colors.inkMuted} />
-            <Text style={styles.sortLabel}>排序</Text>
-          </View>
-          {[
-            { key: 'default' as const, label: '综合推荐', icon: 'sparkles-outline' as const },
-            { key: 'rating' as const, label: '高评分', icon: 'star-outline' as const },
-            { key: 'popular' as const, label: '人多的', icon: 'flame-outline' as const },
-          ].map((opt) => {
-            const active = sortBy === opt.key;
-            return (
-              <Pressable
-                key={opt.key}
-                style={[styles.sortChip, active && styles.sortChipActive]}
-                onPress={() => onChangeSortBy(opt.key)}
-              >
-                <Ionicons
-                  name={opt.icon}
-                  size={12}
-                  color={active ? '#fff' : opt.key === 'popular' ? '#D97706' : theme.colors.accent}
-                />
-                <Text style={[styles.sortChipText, active && styles.sortChipTextActive]}>
-                  {opt.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
 
         {/* POI List */}
         {loadingPois ? (
@@ -753,6 +812,19 @@ export function ExploreScreen({
         </View>
       </Modal>
 
+      {/* Back to Top Floating Button */}
+      {showBackToTop ? (
+        <Pressable
+          style={styles.backToTopBtn}
+          onPress={() => {
+            scrollRef.current?.scrollTo({ y: 0, animated: true });
+            setFiltersShown(true);
+          }}
+        >
+          <Ionicons name="arrow-up" size={19} color={theme.colors.ink} />
+        </Pressable>
+      ) : null}
+
       {/* Compact Liquid Glass Floating AI Planner Pill */}
       <Pressable style={styles.fabTouch} onPress={onGoToPlanner}>
         <GlassSurface tint="dark" intensity={55} style={styles.fabGlass} contentStyle={styles.fabInner}>
@@ -768,6 +840,25 @@ export function ExploreScreen({
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
+  backToTopBtn: {
+    position: 'absolute',
+    right: 16,
+    bottom: 138,
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: 'rgba(255, 255, 255, 0.94)',
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000',
+    shadowOpacity: 0.14,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 6,
+    zIndex: 25,
+  },
   topStickyArea: {
     paddingHorizontal: 14,
     paddingTop: 8,

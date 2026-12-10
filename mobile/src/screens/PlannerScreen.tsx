@@ -427,9 +427,9 @@ export function PlannerScreen({
               <View style={styles.planPill}>
                 <Text style={styles.planPillText}>{plan.intensityLabel}</Text>
               </View>
-              <View style={[styles.planPill, plan.aiPowered ? styles.aiPill : styles.localPill]}>
-                <Text style={[styles.planPillText, plan.aiPowered ? styles.aiPillText : styles.localPillText]}>
-                  {plan.aiPowered ? 'AI 大模型定制' : '本地智能顺路算法'}
+              <View style={[styles.planPill, styles.aiPill]}>
+                <Text style={[styles.planPillText, styles.aiPillText]}>
+                  AI 规划
                 </Text>
               </View>
               {(() => {
@@ -479,15 +479,6 @@ export function PlannerScreen({
                 <Text style={styles.metricLabel}>剩余总步数</Text>
               </View>
             </View>
-
-            {isThisPlanActive ? (
-              <View style={styles.localStepHint}>
-                <Ionicons name="shield-checkmark-outline" size={13} color={theme.colors.spot} />
-                <Text style={styles.localStepHintText}>
-                  实时计步仅在手机本地运行，永不上传服务器；中途去洗手间等绕路步数都会真实计入本次足迹。
-                </Text>
-              </View>
-            ) : null}
 
             <View style={styles.adviceBox}>
               <Ionicons name="bulb-outline" size={15} color={theme.colors.accent} />
@@ -1146,11 +1137,11 @@ const styles = StyleSheet.create({
   root: { flex: 1 },
   scroll: { padding: 14, paddingBottom: 110, gap: 14 },
   card: {
-    backgroundColor: 'rgba(255, 255, 255, 0.88)',
-    borderRadius: 20,
+    backgroundColor: 'rgba(255, 255, 255, 0.94)',
+    borderRadius: 18,
     padding: 16,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.95)',
+    borderColor: theme.colors.border,
     gap: 12,
   },
   sectionTitle: { fontSize: 17, fontWeight: '800', color: theme.colors.ink },

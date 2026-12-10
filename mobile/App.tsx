@@ -1140,6 +1140,9 @@ function MainApp() {
     [detailPoi, visitedSpots, location.city]
   );
 
+  const [exploreScrollTopSignal, setExploreScrollTopSignal] = useState(0);
+  const lastExploreTapRef = useRef<number>(0);
+
   const tabs: {
     key: TabKey;
     label: string;
@@ -1201,6 +1204,7 @@ function MainApp() {
             onToggleSelectPoi={handleToggleSelectPoi}
             onOpenDetail={setDetailPoi}
             onGoToPlanner={() => setActiveTab('planner')}
+            scrollToTopSignal={exploreScrollTopSignal}
           />
         )}
         {activeTab === 'planner' && (
@@ -1342,7 +1346,21 @@ function MainApp() {
               <Pressable
                 key={tab.key}
                 style={[styles.tabItem, active && styles.tabItemActive]}
-                onPress={() => setActiveTab(tab.key)}
+                onPress={() => {
+                  if (tab.key === 'explore' && activeTab === 'explore') {
+                    const now = Date.now();
+                    if (now - lastExploreTapRef.current < 380) {
+                      lastExploreTapRef.current = 0;
+                      setExploreScrollTopSignal((n) => n + 1);
+                      loadNearby(undefined, undefined, 1, false);
+                      return;
+                    }
+                    lastExploreTapRef.current = now;
+                  } else {
+                    lastExploreTapRef.current = 0;
+                  }
+                  setActiveTab(tab.key);
+                }}
               >
                 <View style={styles.tabIconWrap}>
                   <Ionicons

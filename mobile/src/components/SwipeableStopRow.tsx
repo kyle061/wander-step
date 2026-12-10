@@ -113,7 +113,7 @@ const styles = StyleSheet.create({
   container: {
     position: 'relative',
     overflow: 'hidden',
-    borderRadius: theme.radius.lg,
+    borderRadius: theme.radius.md,
   },
   actionsWrap: {
     position: 'absolute',

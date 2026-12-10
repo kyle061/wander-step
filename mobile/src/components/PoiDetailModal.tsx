@@ -32,6 +32,7 @@ interface Props {
 type DetailTabKey = 'intro' | 'myths' | 'nearby';
 
 const SCREEN_WIDTH = Dimensions.get('window').width;
+const clientDetailCache = new Map<string, PoiRichDetail>();
 
 function formatHeat(n: number) {
   if (n >= 10000) return `${(n / 10000).toFixed(1)}万`;
@@ -63,6 +64,16 @@ export function PoiDetailModal({
       return;
     }
 
+    const cacheKey = `${poi.id || ''}|${poi.name}|${city || ''}`;
+    const cached = clientDetailCache.get(cacheKey);
+    if (cached) {
+      setDetail(cached);
+      setLoading(false);
+      setPhotoIndex(0);
+      setActiveTab('intro');
+      return;
+    }
+
     setLoading(true);
     setDetail(null);
     setPhotoIndex(0);
@@ -70,6 +81,9 @@ export function PoiDetailModal({
 
     fetchPoiDetail(poi, city)
       .then((res) => {
+        if (res.detail) {
+          clientDetailCache.set(cacheKey, res.detail);
+        }
         if (active) setDetail(res.detail);
       })
       .catch(() => {
@@ -87,14 +101,21 @@ export function PoiDetailModal({
   if (!poi) return null;
 
   const isFood = poi.category === 'food';
-  const photos =
-    detail?.photos && detail.photos.length > 0
-      ? detail.photos
-      : poi.photos && poi.photos.length > 0
-        ? poi.photos
-        : poi.imageUrl
-          ? [poi.imageUrl]
-          : [];
+  // Always keep the exact tapped POI's cover image(s) FIRST so detail photo never mismatches the card
+  const photos = (() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const push = (u?: string) => {
+      const clean = (u || '').trim();
+      if (!clean || seen.has(clean)) return;
+      seen.add(clean);
+      out.push(clean);
+    };
+    push(poi.imageUrl);
+    (poi.photos || []).forEach(push);
+    (detail?.photos || []).forEach(push);
+    return out.slice(0, 5);
+  })();
 
   const myths = detail?.myths?.stories || [];
   const hasMyths = myths.length > 0;

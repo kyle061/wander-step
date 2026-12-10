@@ -33,11 +33,18 @@ type RichDetail struct {
 	Popularity        *amap.PopularityInfo `json:"popularity,omitempty"`
 }
 
+type memDetailEntry struct {
+	ts  time.Time
+	val RichDetail
+}
+
 type Service struct {
 	store      *db.Store
 	amapClient *amap.Client
 	pop        *amap.PopularityService
 	httpClient *http.Client
+	memMu      sync.RWMutex
+	memCache   map[string]memDetailEntry
 }
 
 func NewService(store *db.Store, amapClient *amap.Client, pop *amap.PopularityService) *Service {
@@ -45,7 +52,8 @@ func NewService(store *db.Store, amapClient *amap.Client, pop *amap.PopularitySe
 		store:      store,
 		amapClient: amapClient,
 		pop:        pop,
-		httpClient: &http.Client{Timeout: 16 * time.Second},
+		httpClient: &http.Client{Timeout: 8 * time.Second},
+		memCache:   make(map[string]memDetailEntry),
 	}
 }
 
@@ -82,7 +90,7 @@ func (s *Service) fetchBaiduBaike(ctx context.Context, name string) *baikeInfo {
 		if key == "" {
 			continue
 		}
-		bCtx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
+		bCtx, cancel := context.WithTimeout(ctx, 2000*time.Millisecond)
 		u := "https://baike.baidu.com/api/openapi/BaikeLemmaCardApi?scope=103&format=json&appid=379020&bk_key=" + url.QueryEscape(key)
 		req, err := http.NewRequestWithContext(bCtx, http.MethodGet, u, nil)
 		if err != nil {
@@ -162,8 +170,8 @@ func (s *Service) fetchAiPoiGuide(ctx context.Context, aiCfg config.AIConfig, po
 
 	reqBody := map[string]any{
 		"model":       strings.TrimSpace(aiCfg.Model),
-		"temperature": 0.5,
-		"max_tokens":  900,
+		"temperature": 0.4,
+		"max_tokens":  420,
 		"messages": []map[string]string{
 			{"role": "system", "content": "你是博学的中国旅行文化与民俗故事编辑，回答真实准确不编造，只输出合法 JSON。"},
 			{"role": "user", "content": prompt},
@@ -171,7 +179,7 @@ func (s *Service) fetchAiPoiGuide(ctx context.Context, aiCfg config.AIConfig, po
 	}
 	payload, _ := json.Marshal(reqBody)
 
-	aCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	aCtx, cancel := context.WithTimeout(ctx, 4500*time.Millisecond)
 	defer cancel()
 	req, err := http.NewRequestWithContext(aCtx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
@@ -231,6 +239,14 @@ func (s *Service) GetRichDetail(ctx context.Context, poi amap.Poi, city string, 
 	}
 	cacheKey := amap.BuildPoiKey(city, name, poi.ID)
 
+	// Fast in-memory cache hit (<1ms)
+	s.memMu.RLock()
+	if entry, ok := s.memCache[cacheKey]; ok && time.Since(entry.ts) < 30*time.Minute {
+		s.memMu.RUnlock()
+		return entry.val
+	}
+	s.memMu.RUnlock()
+
 	// Run nearby attractions/scenic areas lookup & cached/fresh text enrichment concurrently!
 	var wg sync.WaitGroup
 	var nearbyAttractions, nearbyScenicAreas []amap.Poi
@@ -282,11 +298,16 @@ func (s *Service) GetRichDetail(ctx context.Context, poi amap.Poi, city string, 
 		var innerWg sync.WaitGroup
 		var baike *baikeInfo
 		var aiGuide *aiDetailResp
-		innerWg.Add(2)
-		go func() {
-			defer innerWg.Done()
-			baike = s.fetchBaiduBaike(ctx, name)
-		}()
+		// Only query Baidu Baike for scenic/landmark POIs — restaurant names frequently match
+		// unrelated encyclopedia entries (movies/books/people), causing wrong photos & text!
+		if category != "food" {
+			innerWg.Add(1)
+			go func() {
+				defer innerWg.Done()
+				baike = s.fetchBaiduBaike(ctx, name)
+			}()
+		}
+		innerWg.Add(1)
 		go func() {
 			defer innerWg.Done()
 			aiGuide = s.fetchAiPoiGuide(ctx, cfg.AI, poi, city, needAiMyths)
@@ -389,7 +410,8 @@ func (s *Service) GetRichDetail(ctx context.Context, poi amap.Poi, city string, 
 		stories = MatchCuratedMyths(name, city)
 	}
 
-	// Deduplicate photos
+	// Deduplicate photos — ALWAYS put the exact clicked POI's real AMap photos FIRST
+	// so the detail hero photo strictly matches the card the user tapped!
 	seenPhoto := make(map[string]bool)
 	var photos []string
 	addPhoto := func(u string) {
@@ -400,17 +422,21 @@ func (s *Service) GetRichDetail(ctx context.Context, poi amap.Poi, city string, 
 		seenPhoto[u] = true
 		photos = append(photos, u)
 	}
-	if cached.BaikeImage != "" {
-		addPhoto(cached.BaikeImage)
+	if poi.ImageURL != "" {
+		addPhoto(poi.ImageURL)
 	}
 	for _, u := range poi.Photos {
 		addPhoto(u)
 	}
-	if poi.ImageURL != "" {
-		addPhoto(poi.ImageURL)
+	// Only use Baike image as fallback for non-food landmarks when AMap has no photo
+	if len(photos) == 0 && category != "food" && cached.BaikeImage != "" {
+		addPhoto(cached.BaikeImage)
 	}
-	for _, u := range amap.BuildRealSearchImages(name, city, category) {
-		addPhoto(u)
+	// Only use fallback search images if we still have zero real photos
+	if len(photos) == 0 {
+		for _, u := range amap.BuildRealSearchImages(name, city, category) {
+			addPhoto(u)
+		}
 	}
 	if len(photos) > 4 {
 		photos = photos[:4]
@@ -426,7 +452,7 @@ func (s *Service) GetRichDetail(ctx context.Context, poi amap.Poi, city string, 
 		stories = []MythStory{}
 	}
 
-	return RichDetail{
+	result := RichDetail{
 		Name:         name,
 		Category:     category,
 		Photos:       photos,
@@ -445,6 +471,15 @@ func (s *Service) GetRichDetail(ctx context.Context, poi amap.Poi, city string, 
 		NearbyScenicAreas: nearbyScenicAreas,
 		Popularity:        popularity,
 	}
+
+	s.memMu.Lock()
+	if len(s.memCache) > 300 {
+		s.memCache = make(map[string]memDetailEntry)
+	}
+	s.memCache[cacheKey] = memDetailEntry{ts: time.Now(), val: result}
+	s.memMu.Unlock()
+
+	return result
 }
 
 func nonEmptyAddr(addr, city string) string {
